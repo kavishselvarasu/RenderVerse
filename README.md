@@ -8,11 +8,24 @@ Use trusted scenes on a dedicated machine. After the prerequisites and installat
 
 For direct development use the two-server commands below. Allow only explicit browser origins with `ALLOWED_ORIGINS` (comma separated). The defaults allow the local Vite UI and the loopback launcher. Keep one Uvicorn process.
 
+### Starting another job or restarting the worker
+
+Choose **Render another project** after download to reset project settings and focus the upload control. The key and tab history stay available. Reloading clears tab history.
+
+Run only one worker per GPU. If Windows reports 10048, identify the listener before restarting. In PowerShell run `Get-NetTCPConnection -LocalPort 8000 -State Listen | ForEach-Object { Get-CimInstance Win32_Process -Filter "ProcessId = $($_.OwningProcess)" } | Select-Object ProcessId,CommandLine`. Stop an old RenderVerse instance with Ctrl+C in its original terminal after jobs finish. If detached, use `Stop-Process -Id <verified PID> -Confirm` only after confirming it is your idle worker. The launcher checks the port before building and keeps the server attached to the terminal.
+
 ### Live render monitoring
 
 During Blender rendering, the job WebSocket reports the current frame and completed writes. The percentage counts saved frames. Sample updates apply to one frame and can restart at 1. After the first frame, estimated time remaining uses up to five recent frame durations. Complex frames can take longer. Queueing, encoding, packaging and transfer are separate. Output checks still run after 100% of frames are written.
 
-Run `nvidia-smi` in the same shell as the backend to check driver access. The worker queries all visible NVIDIA devices about every two seconds during rendering. These are device-wide readings, including other apps. A dash means an unsupported sensor. Monitoring does not impose temperature or memory limits. Live readings are not stored.
+Run `nvidia-smi` in the same shell as the backend to check driver access. The worker queries all visible NVIDIA devices about every two seconds during rendering. These are device-wide readings, including other apps. A dash means an unsupported sensor. Live readings are not stored.
+
+Two optional worker settings are disabled by default (zero). Set them in the worker environment before launch. Choose limits based on the device manufacturer's guidance and measured workload requirements.
+
+- `RV_MAX_GPU_TEMP_C` blocks startup of a render and requests cancellation of active Blender rendering at or above the configured temperature. The worker checks about every two seconds and stops the render if temperature data is unavailable.
+- `RV_MIN_FREE_VRAM_MIB` requires that much free memory before the job starts. Missing memory data blocks admission. This check cannot reserve memory or prevent an out-of-memory error later.
+
+Both checks cover all GPUs reported by nvidia-smi. Use a dedicated worker. Keep hardware protections enabled. These checks depend on driver readings and container cleanup. Validate with simulated readings before enabling them on a real device.
 
 ### Keys and retention
 

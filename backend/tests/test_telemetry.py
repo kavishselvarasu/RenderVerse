@@ -55,3 +55,14 @@ def test_frame_progress(monkeypatch):
         assert events[-1]["done"] == 3 and events[-1]["eta"] is None
 
     asyncio.run(exercise())
+
+
+def test_safety_readings(monkeypatch):
+    monkeypatch.setattr(telemetry, "MAX_TEMP", 80)
+    monkeypatch.setattr(telemetry, "MIN_FREE", 512)
+    assert telemetry.safety_issue([])
+    assert telemetry.safety_issue([{"temp": None}])
+    gpu = {"temp": 79, "total": 4096, "used": 3584}
+    assert telemetry.safety_issue([gpu], preflight=True) is None
+    assert telemetry.safety_issue([gpu, {"temp": 81}])
+    assert telemetry.safety_issue([{**gpu, "used": 4096}]) is None

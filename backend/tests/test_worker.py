@@ -189,3 +189,26 @@ def test_video_settings(client, monkeypatch, settings, rate, samples):
 def test_invalid_fps(client):
     for fps in (0, 61, "invalid"):
         assert submit(client, {"fps": fps}).status_code == 422
+
+
+def test_gpu_preflight(client, monkeypatch):
+    monkeypatch.setattr(main.telemetry, "MIN_FREE", 1024)
+    monkeypatch.setattr(main.telemetry, "gpu_readings", lambda: [{"total": 4096, "used": 3500}])
+    response = submit(client)
+    assert response.status_code == 503 and "free VRAM" in response.text
+    assert not main.gpu_lock.locked() and not main.jobs
+
+
+def test_thermal_stop_releases_slot(client, monkeypatch):
+    monkeypatch.setattr(main.telemetry, "MAX_TEMP", 80)
+    readings = iter([[{"temp": 62}], [{"temp": 80}]])
+    monkeypatch.setattr(main.telemetry, "gpu_readings", lambda: next(readings))
+
+    async def render(command, cancelled, report):
+        await asyncio.wait_for(cancelled.wait(), 5)
+        raise main.HTTPException(499, "Job cancelled.")
+
+    monkeypatch.setattr(worker, "run_container", render)
+    response = submit(client)
+    assert response.status_code == 503 and "Let it cool" in response.text
+    assert not main.gpu_lock.locked() and not main.jobs

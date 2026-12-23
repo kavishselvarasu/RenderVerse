@@ -45,6 +45,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('upload');
 
   // Refs for file input and active job cancellation
+  const browseRef = useRef(null);
   const fileInputRef = useRef(null);
   const currentClientIdRef = useRef(null);
   const currentCancelTokenRef = useRef(null);
@@ -173,6 +174,20 @@ export default function App() {
     setProgress("");
     setError(null);
     setRenderResult(null);
+  }
+
+  function newProject() {
+    changeFile();
+    setMonitor(null);
+    setScenePath("");
+    setCameraMode("scene");
+    setStartFrame(1);
+    setEndFrame("");
+    setEngine("CYCLES");
+    setFps(24);
+    setSamples(64);
+    browseRef.current?.focus();
+    browseRef.current?.scrollIntoView({ block: "center" });
   }
 
   const handleCancelRender = async (e) => {
@@ -402,7 +417,7 @@ export default function App() {
             <section>
               <h2>Project <Help name="Project">Choose a trusted .blend file or ZIP with its linked assets. Pack textures or use relative paths. The upload limit is 500 MiB.</Help></h2>
               <input hidden type="file" ref={fileInputRef} onChange={handleFileSelect} accept=".blend,.zip" />
-              {!selectedFile ? <button className={'drop ' + (isDragging ? 'dragging' : '')}
+              {!selectedFile ? <button ref={browseRef} className={'drop ' + (isDragging ? 'dragging' : '')}
                 onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}
                 onClick={() => fileInputRef.current.click()}>
                 <Icon name="upload" /><strong>Drop your file here or <span>browse</span></strong>
@@ -498,6 +513,8 @@ export default function App() {
               {renderResult.format === "PNG" && <img src={renderResult.url} alt="Rendered frame" />}
               {renderResult.format === "MP4" && <video controls src={renderResult.url} />}
               <a className="primary" href={renderResult.url} download={'render_verse_output.' + renderResult.format.toLowerCase()}>Download {renderResult.format}</a>
+              <button onClick={newProject}>Render another project</button>
+              <small>Find this download in History while the tab stays open.</small>
             </section>}
             {isRendering && !checking && monitor && <RenderProgress status={monitor} />}
             <section>

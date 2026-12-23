@@ -2,11 +2,39 @@
 import asyncio
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import time
 from collections import deque
+
+# Operator-selected limits for a dedicated worker. Zero disables each check.
+MAX_TEMP = int(os.getenv("RV_MAX_GPU_TEMP_C", "0"))
+MIN_FREE = int(os.getenv("RV_MIN_FREE_VRAM_MIB", "0"))
+if not 0 <= MAX_TEMP <= 100 or MIN_FREE < 0:
+    raise RuntimeError("Check RV_MAX_GPU_TEMP_C (0-100) and RV_MIN_FREE_VRAM_MIB (>=0).")
+
+
+def safety_issue(readings, preflight=False):
+    check_memory = preflight and MIN_FREE > 0
+    if not (MAX_TEMP or check_memory):
+        return None
+    if not readings:
+        return "GPU safety readings unavailable. Check nvidia-smi."
+    for gpu in readings:
+        if MAX_TEMP:
+            if gpu["temp"] is None:
+                return "GPU temperature unavailable. Check nvidia-smi."
+            if gpu["temp"] >= MAX_TEMP:
+                return f"GPU reached the {MAX_TEMP} °C worker limit. Let it cool before retrying."
+        if check_memory:
+            if gpu["total"] is None or gpu["used"] is None:
+                return "GPU memory readings unavailable. Check nvidia-smi."
+            if gpu["total"] - gpu["used"] < MIN_FREE:
+                return f"Worker requires at least {MIN_FREE} MiB free VRAM. Close other GPU apps and retry."
+    return None
+
 
 # Runs inside the Blender process. Flush even when Docker pipes stdout.
 FRAME_HOOKS = """
@@ -58,6 +86,7 @@ class RenderMonitor:
         self.started = None
         self.durations = deque(maxlen=5)
         self.gpus = None
+        self.stopped = None
         self.sample = None
 
     async def finish(self, stage):
@@ -98,8 +127,14 @@ class RenderMonitor:
             self.done += 1
         await self.update()
 
-    async def poll(self):
+    async def poll(self, cancelled):
         while True:
-            self.gpus = await asyncio.to_thread(gpu_readings)
+            if self.gpus is None:
+                self.gpus = await asyncio.to_thread(gpu_readings)
+            self.stopped = safety_issue(self.gpus)
+            if self.stopped:
+                cancelled.set()
+                return
             await self.update()
             await asyncio.sleep(2)
+            self.gpus = await asyncio.to_thread(gpu_readings)

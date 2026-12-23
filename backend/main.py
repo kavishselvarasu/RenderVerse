@@ -424,13 +424,27 @@ async def render_blend(
                 "-s", str(start_frame), "-e", str(end_frame), "-a"
             ]
             monitor = telemetry.RenderMonitor(start_frame, end_frame, report)
+            if telemetry.MAX_TEMP or telemetry.MIN_FREE:
+                await report("Checking GPU safety limits...")
+                monitor.gpus = await asyncio.to_thread(telemetry.gpu_readings)
+                if job.cancelled.is_set():
+                    raise HTTPException(499, "Job cancelled during GPU checks.")
+                issue = telemetry.safety_issue(monitor.gpus, preflight=True)
+                if issue:
+                    raise HTTPException(503, issue)
             await monitor.update()
-            polling = asyncio.create_task(monitor.poll())
+            polling = asyncio.create_task(monitor.poll(job.cancelled))
             try:
                 await asyncio.wait_for(worker.run_container(command, job.cancelled, monitor.log), worker.TIMEOUT)
+            except HTTPException as exc:
+                if exc.status_code == 499 and monitor.stopped:
+                    raise HTTPException(503, monitor.stopped) from exc
+                raise
             finally:
                 polling.cancel()
                 await asyncio.gather(polling, return_exceptions=True)
+            if monitor.stopped:
+                raise HTTPException(503, monitor.stopped)
             images = [frames / f"frame_{i:04d}.png" for i in range(start_frame, end_frame + 1)]
             size = sum(worker.check_file(image, b"\x89PNG\r\n\x1a\n") for image in images)
             if size > worker.MAX_OUTPUT:
