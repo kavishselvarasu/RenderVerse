@@ -62,3 +62,6 @@ pnpm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
+# Private worker input and result storage
+backend/jobs/
+backend/artifacts/

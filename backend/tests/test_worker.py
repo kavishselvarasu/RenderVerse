@@ -1,0 +1,140 @@
+import asyncio
+import io
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+import main
+import worker
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(main, "ip_rate_limits", {})
+    monkeypatch.setattr(main, "jobs", {})
+    monkeypatch.setattr(main, "gpu_lock", asyncio.Lock())
+    with TestClient(main.app) as test:
+        yield test
+
+
+def archive(names):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as project:
+        for name in names:
+            project.writestr(name, b"BLENDER")
+    return data.getvalue()
+
+
+def submit(client, data=None, file=None, headers=None):
+    return client.post("/render", data={"client_id": "testjob1", **(data or {})},
+                       files={"file": file or ("scene.blend", b"BLENDER")}, headers=headers)
+
+
+def test_token_and_duplicate(client):
+    job = main.Job("a" * 32)
+    main.jobs["testjob1"] = job
+    assert submit(client).status_code == 409
+    assert client.post("/cancel/testjob1").status_code == 403
+    assert not job.cancelled.is_set()
+    assert client.post("/cancel/testjob1", headers={"X-Cancel-Token": job.token}).status_code == 200
+    assert job.cancelled.is_set()
+
+
+def test_private_worker(client, monkeypatch):
+    monkeypatch.setattr(main, "API_ACCESS_TOKEN", "private")
+    assert submit(client).status_code == 401
+    assert client.post("/cancel/unknown").status_code == 401
+    assert submit(client, headers={"Origin": "https://example.org", "X-API-Key": "private"}).status_code == 403
+
+
+def test_limits(client, monkeypatch):
+    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 5)
+    assert submit(client).status_code == 413
+    assert submit(client, {"end_frame": 1001}).status_code == 400
+
+
+def test_scene_choice(client, monkeypatch):
+    bundle = ("set.zip", archive(["folder/hero.BLEND", "linked.blend"]))
+    assert submit(client, file=bundle).status_code == 400
+    assert submit(client, {"scene_path": "unknown.blend"}, bundle).status_code == 400
+
+    async def render(command, cancelled, report):
+        assert "/input/project/folder/hero.BLEND" in command
+        assert "-Y" in command and "--read-only" in command
+        assert command[command.index("--network") + 1] == "none"
+        assert command[command.index("--user") + 1].split(":")[0] != "0"
+        assert "--pids-limit" in command and "--memory" in command and "--cpus" in command
+        assert command[command.index("-v") + 1].endswith(":/input:ro")
+        out = command[command.index("-v") + 3].removesuffix(":/output:rw")
+        (main.Path(out) / "frame_0001.png").write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+
+    monkeypatch.setattr(worker, "run_container", render)
+    assert submit(client, {"scene_path": "folder/hero.BLEND"}, bundle).status_code == 200
+    assert not list(main.Path("jobs").iterdir())
+
+
+def test_timeout_releases_slot(client, monkeypatch):
+    async def slow(*args):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(worker, "TIMEOUT", 0.05)
+    monkeypatch.setattr(worker, "run_container", slow)
+    assert submit(client).status_code == 504
+    assert not main.gpu_lock.locked()
+    assert not main.jobs
+
+
+def test_missing_frames(client, monkeypatch):
+    async def no_frames(*args):
+        pass
+
+    monkeypatch.setattr(worker, "run_container", no_frames)
+    assert submit(client, {"end_frame": 2}).status_code == 502
+
+
+def test_saved_results_are_private_and_expire(client, monkeypatch):
+    import artifacts
+
+    keys = ["a" * 32, "b" * 32]
+    monkeypatch.setattr(artifacts, "KEYS", keys)
+    alice, bob = [{"X-API-Key": key} for key in keys]
+
+    async def render(command, cancelled, report):
+        out = command[command.index("-v") + 3].removesuffix(":/output:rw")
+        (main.Path(out) / "frame_0001.png").write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+
+    monkeypatch.setattr(worker, "run_container", render)
+    response = submit(client, headers=alice)
+    assert response.headers["X-Artifact-Saved"] == "true"
+    assert client.get("/results").status_code == 401
+    assert client.get("/results", headers=bob).json() == []
+    item, = client.get("/results", headers=alice).json()
+    url = "/results/" + item["id"]
+    assert client.get(url, headers=bob).status_code == 404
+    assert client.get(url, headers=alice).content == response.content
+    monkeypatch.setattr(artifacts, "time", lambda: item["expires"] + 1)
+    assert client.get(url, headers=alice).status_code == 404
+    artifacts.purge()
+    assert not (artifacts.ROOT / item["id"]).exists()
+
+
+def test_cancel_queued_job_preserves_active_lock(monkeypatch):
+    async def run():
+        lock = asyncio.Lock()
+        monkeypatch.setattr(main, "gpu_lock", lock)
+        await lock.acquire()
+        job = main.Job("a" * 32)
+        queued = asyncio.create_task(main.wait_for_slot(job))
+        await asyncio.sleep(0)
+        job.cancelled.set()
+        with pytest.raises(main.HTTPException) as exc:
+            await asyncio.wait_for(queued, 1)
+        assert exc.value.status_code == 499
+        assert lock.locked()
+        lock.release()
+        await asyncio.wait_for(lock.acquire(), 1)
+        lock.release()
+
+    asyncio.run(run())

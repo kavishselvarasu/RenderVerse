@@ -1,12 +1,19 @@
 import os
 import re
-import glob
+import tempfile
+from pathlib import Path
+from dataclasses import dataclass, field
+from fastapi import HTTPException
+import worker
+import artifacts
+import sqlite3
+from contextlib import asynccontextmanager
 import shutil
 import zipfile
 import asyncio
 import secrets
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from time import time
 from fastapi import (
     FastAPI, UploadFile, File, BackgroundTasks,
@@ -28,9 +35,15 @@ ENV = os.getenv("ENV", "development").lower()
 API_ACCESS_TOKEN = os.getenv("RENDERVERSE_API_KEY", "")  # Optional shared secret if set
 ALLOWED_ORIGINS = [
     origin.strip()
-    for origin in os.getenv("ALLOWED_ORIGINS", "*").split(",")
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:8000").split(",")
     if origin.strip()
 ]
+
+if ENV == "production" and (
+    (not artifacts.KEYS and len(API_ACCESS_TOKEN) < 32)
+    or not os.getenv("ALLOWED_ORIGINS") or not ALLOWED_ORIGINS or "*" in ALLOWED_ORIGINS
+):
+    raise RuntimeError("Set RENDERVERSE_USER_KEYS or a strong RENDERVERSE_API_KEY and explicit ALLOWED_ORIGINS in production.")
 
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "500")) * 1024 * 1024  # 500 MB default
 MAX_ZIP_EXTRACTED_BYTES = int(os.getenv("MAX_EXTRACTED_MB", "1024")) * 1024 * 1024  # 1 GB default
@@ -66,12 +79,24 @@ class RenderLog(Base):
     client_id = Column(String, index=True)
     filename = Column(String)
     status = Column(String, default="Queued")
-    timestamp = Column(DateTime, default=datetime.utcnow)
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
 Base.metadata.create_all(bind=engine_db)
 
 # --- 2. FastAPI Initialization & Security Headers ---
+@asynccontextmanager
+async def lifespan(app):
+    task = asyncio.create_task(artifacts.sweep()) if artifacts.ROOT.exists() or artifacts.KEYS else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Distributed Renderer Node",
     docs_url=None if ENV == "production" else "/docs",
     redoc_url=None if ENV == "production" else "/redoc",
@@ -79,35 +104,50 @@ app = FastAPI(
 )
 
 gpu_lock = asyncio.Lock()
-current_queue_count = 0
-
-# Job state tracking for safe cancellation & IDOR prevention
-cancelled_clients: set[str] = set()
-active_processes: dict[str, asyncio.subprocess.Process] = {}
-active_containers: dict[str, str] = {}
-client_cancel_tokens: dict[str, str] = {}
 ip_rate_limits: dict[str, list[float]] = {}
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False if "*" in ALLOWED_ORIGINS else True,
+    expose_headers=["X-Artifact-Saved"],
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key", "X-Cancel-Token"],
 )
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    if request.method == "POST":
+        origin = request.headers.get("origin")
+        if origin and origin not in ALLOWED_ORIGINS:
+            return JSONResponse({"error": "Origin denied."}, status_code=403)
+        if not verify_api_key(request.headers.get("x-api-key")):
+            return JSONResponse({"error": "Unauthorized API key."}, status_code=401)
+        if request.url.path == "/render":
+            client_ip = request.client.host if request.client else "unknown"
+            if not check_rate_limit(client_ip):
+                return JSONResponse({"error": "Render request rate exceeded."}, status_code=429)
+            size = request.headers.get("content-length", "")
+            if not size.isdecimal() or "transfer-encoding" in request.headers:
+                return JSONResponse({"error": "Content-Length required."}, status_code=411)
+            if int(size) > MAX_UPLOAD_BYTES + 1024**2:
+                return JSONResponse({"error": "Request exceeds upload limit."}, status_code=413)
     response = await call_next(request)
+    response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none';"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none';"
     return response
 
 def check_rate_limit(client_ip: str) -> bool:
     now = time()
+    if len(ip_rate_limits) >= 4096:
+        for address, hits in list(ip_rate_limits.items()):
+            if not hits or now - hits[-1] >= RATE_LIMIT_WINDOW:
+                del ip_rate_limits[address]
+        if client_ip not in ip_rate_limits and len(ip_rate_limits) >= 4096:
+            return False
     timestamps = [t for t in ip_rate_limits.get(client_ip, []) if now - t < RATE_LIMIT_WINDOW]
     if len(timestamps) >= RATE_LIMIT_MAX_REQUESTS:
         ip_rate_limits[client_ip] = timestamps
@@ -117,141 +157,101 @@ def check_rate_limit(client_ip: str) -> bool:
     return True
 
 def verify_api_key(provided_key: str | None) -> bool:
+    if artifacts.KEYS:
+        return artifacts.owner(provided_key) is not None
     if not API_ACCESS_TOKEN:
         return True
     if not provided_key:
         return False
-    return secrets.compare_digest(provided_key, API_ACCESS_TOKEN)
+    return secrets.compare_digest(provided_key.encode(), API_ACCESS_TOKEN.encode())
 
-class ConnectionManager:
-    def __init__(self):
-        self.active_connections: dict[str, WebSocket] = {}
 
-    async def connect(self, websocket: WebSocket, client_id: str):
-        await websocket.accept()
-        self.active_connections[client_id] = websocket
+@dataclass
+class Job:
+    token: str
+    owner: str | None = None
+    finalizing: bool = False
+    cancelled: asyncio.Event = field(default_factory=asyncio.Event)
 
-    def disconnect(self, client_id: str):
-        self.active_connections.pop(client_id, None)
 
-    async def send_progress(self, message: str, client_id: str):
-        ws = self.active_connections.get(client_id)
-        if ws:
-            try:
-                await ws.send_text(message)
-            except Exception:
-                pass
+jobs: dict[str, Job] = {}
+connections: dict[str, tuple[str, WebSocket]] = {}
+TOKEN = re.compile(r"[a-zA-Z0-9_-]{32,128}")
 
-manager = ConnectionManager()
-
-def cleanup_files(file_paths: list[str], dir_paths: list[str]):
-    for path in file_paths:
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except Exception as e:
-            logger.warning(f"Failed to remove file {path}: {e}")
-    for path in dir_paths:
-        try:
-            if os.path.exists(path) and os.path.isdir(path):
-                shutil.rmtree(path, ignore_errors=True)
-        except Exception as e:
-            logger.warning(f"Failed to remove dir {path}: {e}")
-
-def safe_extract_zip(zip_path: str, extract_to: str):
-    """Prevents Zip Slip (path traversal) and Zip Bomb (disk exhaustion) attacks."""
-    total_uncompressed = 0
-    base_dir = os.path.abspath(extract_to)
-
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        members = zf.infolist()
-        if len(members) > MAX_ZIP_FILES:
-            raise ValueError(f"ZIP archive contains too many files (max {MAX_ZIP_FILES}).")
-
-        for member in members:
-            if member.is_dir():
-                continue
-
-            total_uncompressed += member.file_size
-            if total_uncompressed > MAX_ZIP_EXTRACTED_BYTES:
-                raise ValueError("ZIP archive exceeds maximum allowed uncompressed size.")
-
-            # Normalize and verify target path stays inside extract_to
-            target_path = os.path.abspath(os.path.join(base_dir, member.filename))
-            if not target_path.startswith(base_dir + os.sep):
-                raise ValueError("Malicious path traversal detected inside ZIP archive.")
-
-            os.makedirs(os.path.dirname(target_path), exist_ok=True)
-            with zf.open(member, "r") as source, open(target_path, "wb") as target:
-                shutil.copyfileobj(source, target, length=1024 * 1024)
-
-async def kill_client_job(client_id: str):
-    """Force-stops any running Docker container and subprocess for a cancelled client."""
-    cancelled_clients.add(client_id)
-
-    container_name = active_containers.pop(client_id, None)
-    if container_name:
-        try:
-            kill_proc = await asyncio.create_subprocess_exec(
-                "docker", "rm", "-f", container_name,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL
-            )
-            await kill_proc.wait()
-        except Exception as e:
-            logger.warning(f"Failed to kill container {container_name}: {e}")
-
-    proc = active_processes.pop(client_id, None)
-    if proc and proc.returncode is None:
-        try:
-            proc.kill()
-        except Exception:
-            pass
 
 @app.websocket("/ws/{client_id}")
 async def websocket_endpoint(websocket: WebSocket, client_id: str):
-    if not CLIENT_ID_REGEX.match(client_id):
+    origin = websocket.headers.get("origin")
+    if len(connections) >= 64 or not CLIENT_ID_REGEX.fullmatch(client_id) or (origin and origin not in ALLOWED_ORIGINS):
         await websocket.close(code=1008)
         return
-    await manager.connect(websocket, client_id)
+    await websocket.accept()
     try:
+        token = await asyncio.wait_for(websocket.receive_text(), 10)
+        if not TOKEN.fullmatch(token) or client_id in connections:
+            await websocket.close(code=1008)
+            return
+        if client_id in jobs and not secrets.compare_digest(jobs[client_id].token, token):
+            await websocket.close(code=1008)
+            return
+        connections[client_id] = (token, websocket)
         while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        manager.disconnect(client_id)
+            await asyncio.wait_for(websocket.receive_text(), worker.TIMEOUT + 300)
+    except (WebSocketDisconnect, asyncio.TimeoutError):
+        pass
+    finally:
+        if client_id in connections and connections[client_id][1] is websocket:
+            connections.pop(client_id)
+
+
+@app.get("/results")
+def list_results(x_api_key: str = Header(default="")):
+    user = artifacts.owner(x_api_key)
+    if not user:
+        raise HTTPException(401, "Individual worker key required.")
+    return artifacts.history(user)
+
+
+@app.get("/results/{identifier}")
+def download_result(identifier: str, x_api_key: str = Header(default="")):
+    user = artifacts.owner(x_api_key)
+    if not user:
+        raise HTTPException(401, "Individual worker key required.")
+    return artifacts.download(user, identifier)
+
 
 @app.post("/cancel/{client_id}")
-async def cancel_render(
-    client_id: str,
-    x_cancel_token: str | None = Header(default=None),
-    x_api_key: str | None = Header(default=None),
-):
-    if not verify_api_key(x_api_key):
-        return JSONResponse(status_code=401, content={"error": "Unauthorized API key."})
+async def cancel_render(client_id: str, x_cancel_token: str = Header(default=""),
+                        x_api_key: str = Header(default="")):
+    job = jobs.get(client_id)
+    if not job or job.owner != artifacts.owner(x_api_key):
+        raise HTTPException(404, "No active job.")
+    if not TOKEN.fullmatch(x_cancel_token) or not secrets.compare_digest(job.token, x_cancel_token):
+        raise HTTPException(403, "Invalid cancellation token.")
+    if job.finalizing:
+        raise HTTPException(409, "Output already finalized.")
+    job.cancelled.set()
+    return {"status": "cancelling", "client_id": client_id}
 
-    if not CLIENT_ID_REGEX.match(client_id):
-        return JSONResponse(status_code=400, content={"error": "Invalid client_id format."})
 
-    # Verify cancel token to prevent IDOR (other users cancelling someone else's job)
-    expected_token = client_cancel_tokens.get(client_id)
-    if expected_token and (not x_cancel_token or not secrets.compare_digest(expected_token, x_cancel_token)):
-        logger.warning(f"Unauthorized cancel attempt for job {client_id}")
-        return JSONResponse(status_code=403, content={"error": "Invalid cancellation token."})
-
-    logger.info(f"Cancelling job for client_id={client_id}")
-    await manager.send_progress("Cancelling job and releasing GPU for next task in queue...", client_id)
-    await kill_client_job(client_id)
-
-    db = SessionLocal()
+async def wait_for_slot(job):
+    # Keep one lock waiter per job to preserve FIFO order while accepting cancellations.
+    acquire = asyncio.create_task(gpu_lock.acquire())
+    cancelled = asyncio.create_task(job.cancelled.wait())
     try:
-        job = db.query(RenderLog).filter(RenderLog.client_id == client_id).first()
-        if job and job.status not in ["Completed", "Failed"]:
-            job.status = "Cancelled"
-            db.commit()
+        await asyncio.wait([acquire, cancelled], return_when=asyncio.FIRST_COMPLETED)
+        if job.cancelled.is_set():
+            raise HTTPException(499, "Job cancelled while queued.")
+        acquire.result()
+    except (HTTPException, asyncio.CancelledError):
+        if acquire.done() and not acquire.cancelled() and acquire.result():
+            gpu_lock.release()
+        else:
+            acquire.cancel()
+        raise
     finally:
-        db.close()
+        cancelled.cancel()
 
-    return {"status": "cancelled", "client_id": client_id}
 
 @app.post("/render")
 async def render_blend(
@@ -260,6 +260,7 @@ async def render_blend(
     file: UploadFile = File(...),
     client_id: str = Form(...),
     engine: str = Form("CYCLES"),
+    scene_path: str = Form(""),
     samples: int = Form(64),
     start_frame: int = Form(1),
     end_frame: int = Form(1),
@@ -267,18 +268,8 @@ async def render_blend(
     x_cancel_token: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
 ):
-    global current_queue_count
-
-    # --- 1. Authentication & Rate Limiting ---
-    if not verify_api_key(x_api_key):
-        return JSONResponse(status_code=401, content={"error": "Unauthorized API key."})
-
-    client_ip = request.client.host if request.client else "unknown"
-    if not check_rate_limit(client_ip):
-        return JSONResponse(status_code=429, content={"error": "Rate limit exceeded. Please wait a minute."})
-
     # --- 2. Strict Input Validation ---
-    if not CLIENT_ID_REGEX.match(client_id):
+    if not CLIENT_ID_REGEX.fullmatch(client_id):
         return JSONResponse(status_code=400, content={"error": "Invalid client_id format."})
 
     engine = engine.upper().strip()
@@ -292,10 +283,10 @@ async def render_blend(
     if not (1 <= samples <= 1024):
         return JSONResponse(status_code=400, content={"error": "Samples must be between 1 and 1024."})
 
-    if start_frame < 1 or end_frame < start_frame or (end_frame - start_frame) > 1000:
+    if start_frame < 1 or end_frame < start_frame or (end_frame - start_frame) >= 1000:
         return JSONResponse(status_code=400, content={"error": "Invalid frame range (max 1000 frames per job)."})
 
-    if current_queue_count >= MAX_QUEUE_SIZE:
+    if len(jobs) >= MAX_QUEUE_SIZE:
         return JSONResponse(status_code=503, content={"error": "Server queue is full. Please try again shortly."})
 
     # Sanitize uploaded filename to prevent Path Traversal
@@ -305,76 +296,64 @@ async def render_blend(
     if file_ext not in {".blend", ".zip"}:
         return JSONResponse(status_code=400, content={"error": "Only .blend and .zip files are allowed."})
 
-    if x_cancel_token:
-        client_cancel_tokens[client_id] = x_cancel_token
+    if client_id in jobs:
+        raise HTTPException(409, "Job ID already active.")
+    if x_cancel_token is not None and not TOKEN.fullmatch(x_cancel_token):
+        raise HTTPException(400, "Invalid job token format.")
+    if ENV == "production" and not x_cancel_token:
+        raise HTTPException(400, "X-Cancel-Token required.")
+    job = Job(x_cancel_token or secrets.token_hex(32), artifacts.owner(x_api_key))
+    jobs[client_id] = job
+
+    async def report(message):
+        connection = connections.get(client_id)
+        if connection and secrets.compare_digest(connection[0], job.token):
+            try:
+                await asyncio.wait_for(connection[1].send_text(message), 2)
+            except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError, OSError):
+                if connections.get(client_id) is connection:
+                    connections.pop(client_id)
 
     db = SessionLocal()
-    job = RenderLog(client_id=client_id, filename=safe_filename, status="Queued")
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-
-    # Isolate every job into its own dedicated directory so Docker NEVER mounts host source code or DB
-    jobs_root = os.path.abspath("jobs")
-    job_dir = os.path.join(jobs_root, f"job_{client_id}")
-    staging_dir = os.path.join(job_dir, "staging")
-    output_dir = os.path.join(job_dir, "frames")
-    gpu_script_path = os.path.join(job_dir, "enable_gpu.py")
-
-    os.makedirs(staging_dir, exist_ok=True)
-    os.makedirs(output_dir, exist_ok=True)
-    current_queue_count += 1
-
+    record = RenderLog(client_id=client_id, filename=safe_filename, status="Queued")
+    root = None
+    delivered = False
     try:
-        # --- 3. Streamed File Upload with Size Cap ---
-        uploaded_path = os.path.join(staging_dir, safe_filename)
-        bytes_written = 0
-        with open(uploaded_path, "wb") as f:
-            while chunk := await file.read(1024 * 1024):  # Read in 1 MB chunks
-                bytes_written += len(chunk)
-                if bytes_written > MAX_UPLOAD_BYTES:
-                    job.status = "Failed"
-                    db.commit()
-                    background_tasks.add_task(cleanup_files, [], [job_dir])
-                    return JSONResponse(status_code=413, content={"error": "Uploaded file exceeds 500 MB limit."})
-                f.write(chunk)
+        db.add(record)
+        db.commit()
+        Path("jobs").mkdir(exist_ok=True)
+        root = Path(tempfile.mkdtemp(dir="jobs")).resolve()
+        source = root / "input"
+        project = source / "project"
+        frames = root / "frames"
+        project.mkdir(parents=True)
+        frames.mkdir()
+        upload = root / "upload.zip" if file_ext == ".zip" else project / "scene.blend"
+        with upload.open("xb") as target:
+            while chunk := await file.read(1024**2):
+                if job.cancelled.is_set():
+                    raise HTTPException(499, "Job cancelled during upload.")
+                if target.tell() + len(chunk) > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, "File exceeds upload limit.")
+                target.write(chunk)
 
-        if client_id in cancelled_clients:
-            job.status = "Cancelled"
-            db.commit()
-            background_tasks.add_task(cleanup_files, [], [job_dir])
-            return JSONResponse(status_code=499, content={"error": "Render cancelled by user."})
-
-        blend_file_path = uploaded_path
-
+        scene = upload
         if file_ext == ".zip":
-            await manager.send_progress("Extracting and verifying ZIP project folder...", client_id)
+            await report("Checking ZIP project...")
             try:
-                safe_extract_zip(uploaded_path, staging_dir)
-                blend_files = glob.glob(os.path.join(staging_dir, "**/*.blend"), recursive=True)
-                if not blend_files:
-                    job.status = "Failed"
-                    db.commit()
-                    background_tasks.add_task(cleanup_files, [], [job_dir])
-                    return JSONResponse(status_code=400, content={"error": "No .blend file found inside the ZIP archive."})
+                scene = await asyncio.to_thread(
+                    worker.extract_project, upload, project, MAX_ZIP_EXTRACTED_BYTES,
+                    MAX_ZIP_FILES, scene_path.strip()
+                )
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            except (zipfile.BadZipFile, FileExistsError, NotADirectoryError, IsADirectoryError):
+                raise HTTPException(400, "Invalid ZIP project or conflicting paths.")
 
-                blend_file_path = blend_files[0]
-                await manager.send_progress(f"Found project file: {os.path.basename(blend_file_path)}", client_id)
-            except zipfile.BadZipFile:
-                job.status = "Failed"
-                db.commit()
-                background_tasks.add_task(cleanup_files, [], [job_dir])
-                return JSONResponse(status_code=400, content={"error": "Uploaded file is not a valid ZIP archive."})
-            except ValueError as ve:
-                job.status = "Failed"
-                db.commit()
-                background_tasks.add_task(cleanup_files, [], [job_dir])
-                return JSONResponse(status_code=400, content={"error": str(ve)})
-
-        # Compute path relative to job_dir for isolated container mount (/work)
-        rel_blend_path = os.path.relpath(blend_file_path, job_dir).replace(os.sep, "/")
-        container_blend_path = f"/work/{rel_blend_path}"
-
+        with scene.open("rb") as f:
+            if not f.read(8).startswith((b"BLENDER", b"\x1f\x8b", b"\x28\xb5\x2f\xfd")):
+                raise HTTPException(400, "Expected a Blender scene or compressed .blend file.")
+        scene_path = "/input/" + scene.relative_to(source).as_posix()
         gpu_script = (
             "import bpy\n"
             "prefs = bpy.context.preferences.addons['cycles'].preferences\n"
@@ -397,169 +376,83 @@ async def render_blend(
             "bpy.context.scene.cycles.device = 'GPU'\n"
         )
 
-        with open(gpu_script_path, "w") as f:
-            f.write(gpu_script)
-
-        await manager.send_progress("Queued: Waiting for GPU availability...", client_id)
-
-        # --- 4. Mutex Lock Queue & Hardened Container Execution ---
-        async with gpu_lock:
-            if client_id in cancelled_clients:
-                job.status = "Cancelled"
-                db.commit()
-                background_tasks.add_task(cleanup_files, [], [job_dir])
-                return JSONResponse(status_code=499, content={"error": "Render cancelled while in queue."})
-
-            job.status = "Rendering"
+        (source / "enable_gpu.py").write_text(gpu_script, encoding="utf-8")
+        await report("Queued: Waiting for GPU availability...")
+        await wait_for_slot(job)
+        try:
+            if job.cancelled.is_set():
+                raise HTTPException(499, "Job cancelled while queued.")
+            record.status = "Rendering"
             db.commit()
-            await manager.send_progress(f"GPU Acquired! Rendering frames {start_frame} to {end_frame}...", client_id)
-
-            container_name = f"renderverse_{client_id}"
-            active_containers[client_id] = container_name
-
-            # Hardened Docker execution:
-            # 1. Mounts ONLY job_dir to /work (protects host code & database)
-            # 2. --network none (prevents container from making outbound network attacks)
-            # 3. --cap-drop=ALL & no-new-privileges (prevents privilege escalation)
-            # 4. -Y flag passed to Blender (disables untrusted embedded .blend auto-exec scripts)
-            docker_cmd = [
-                "docker", "run", "--rm",
-                "--name", container_name,
-                "--gpus", "all",
-                "--network", "none",
-                "--cap-drop=ALL",
-                "--security-opt", "no-new-privileges",
-                "--pids-limit", "256",
-                "-v", f"{job_dir}:/work",
-                "renderverse-node:5.2",
-                "blender", "-b", "-Y", container_blend_path,
-                "-P", "/work/enable_gpu.py",
-                "-E", engine,
-                "-F", "PNG", "-o", "/work/frames/frame_####",
-                "-s", str(int(start_frame)),
-                "-e", str(int(end_frame)),
-                "-a"
+            await report(f"GPU Acquired! Rendering frames {start_frame} to {end_frame}...")
+            command = worker.sandbox("renderverse_" + root.name, source, frames) + [
+                "--gpus", "all", "renderverse-node:5.2", "blender", "-b", "-Y",
+                scene_path, "--python-exit-code", "1", "-P", "/input/enable_gpu.py",
+                "-E", engine, "-F", "PNG", "-o", "/output/frame_####",
+                "-s", str(start_frame), "-e", str(end_frame), "-a"
             ]
-
-            process = await asyncio.create_subprocess_exec(
-                *docker_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            active_processes[client_id] = process
-
-            while True:
-                line = await process.stdout.readline()
-                if not line:
-                    break
-                decoded_line = line.decode("utf-8", errors="replace").strip()
-                logger.info(f"[{client_id}] {decoded_line}")
-
-                if any(k in decoded_line for k in ["Rendered", "Fra:", "Saved:", "DEVICE_LOG"]):
-                    await manager.send_progress(decoded_line, client_id)
-
-            await process.wait()
-            active_processes.pop(client_id, None)
-            active_containers.pop(client_id, None)
-
-            if client_id in cancelled_clients:
-                job.status = "Cancelled"
-                db.commit()
-                background_tasks.add_task(cleanup_files, [], [job_dir])
-                return JSONResponse(status_code=499, content={"error": "Render cancelled by user."})
-
-            if process.returncode != 0:
-                job.status = "Failed"
-                db.commit()
-                stderr_data = await process.stderr.read()
-                logger.error(f"Render error [{client_id}]: {stderr_data.decode('utf-8', errors='replace')}")
-                background_tasks.add_task(cleanup_files, [], [job_dir])
-                return JSONResponse(
-                    status_code=500,
-                    content={"error": "Render failed inside the isolated GPU container. Check file integrity."}
-                )
-
-            # --- Single Image Handling ---
-            if start_frame == end_frame:
-                await manager.send_progress("Rendering complete. Sending image...", client_id)
-                rendered_images = glob.glob(os.path.join(output_dir, "*.png"))
-                if not rendered_images:
-                    job.status = "Failed"
-                    db.commit()
-                    background_tasks.add_task(cleanup_files, [], [job_dir])
-                    return JSONResponse(status_code=500, content={"error": "No rendered image found."})
-
-                image_path = rendered_images[0]
-                final_image_path = os.path.join(job_dir, f"render_{client_id}.png")
-                shutil.copy(image_path, final_image_path)
-
-                job.status = "Completed"
-                db.commit()
-
-                background_tasks.add_task(cleanup_files, [], [job_dir])
-                return FileResponse(final_image_path, media_type="image/png", filename=f"render_{client_id}.png")
-
-            # --- FFmpeg Video Generation ---
+            await asyncio.wait_for(worker.run_container(command, job.cancelled, report), worker.TIMEOUT)
+            images = [frames / f"frame_{i:04d}.png" for i in range(start_frame, end_frame + 1)]
+            size = sum(worker.check_file(image, b"\x89PNG\r\n\x1a\n") for image in images)
+            if size > worker.MAX_OUTPUT:
+                raise HTTPException(413, "Rendered frames exceed the output limit.")
+            if len(images) == 1:
+                result = images[0]
             elif output_format == "MP4":
-                await manager.send_progress("Rendering complete. Encoding to MP4 via FFmpeg...", client_id)
-                mp4_filename = f"render_{client_id}.mp4"
-                mp4_host_path = os.path.join(job_dir, mp4_filename)
-                ffmpeg_container = f"ffmpeg_{client_id}"
-                active_containers[client_id] = ffmpeg_container
-
-                ffmpeg_cmd = [
-                    "docker", "run", "--rm",
-                    "--name", ffmpeg_container,
-                    "--network", "none",
-                    "--cap-drop=ALL",
-                    "--security-opt", "no-new-privileges",
-                    "-v", f"{job_dir}:/work",
-                    "linuxserver/ffmpeg",
-                    "-y", "-framerate", "24",
-                    "-i", "/work/frames/frame_%04d.png",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                    f"/work/{mp4_filename}"
+                await report("Encoding video...")
+                video = root / "video"
+                video.mkdir()
+                result = video / "result.mp4"
+                command = worker.sandbox("ffmpeg_" + root.name, frames, video) + [
+                    "--entrypoint", "ffmpeg", "linuxserver/ffmpeg", "-nostdin", "-framerate", "24",
+                    "-start_number", str(start_frame), "-i", "/input/frame_%04d.png",
+                    "-frames:v", str(len(images)), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "/output/result.mp4"
                 ]
-
-                ffmpeg_proc = await asyncio.create_subprocess_exec(
-                    *ffmpeg_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                active_processes[client_id] = ffmpeg_proc
-                await ffmpeg_proc.wait()
-                active_processes.pop(client_id, None)
-                active_containers.pop(client_id, None)
-
-                if client_id in cancelled_clients:
-                    job.status = "Cancelled"
-                    db.commit()
-                    background_tasks.add_task(cleanup_files, [], [job_dir])
-                    return JSONResponse(status_code=499, content={"error": "Render cancelled during video encoding."})
-
-                job.status = "Completed"
-                db.commit()
-
-                background_tasks.add_task(cleanup_files, [], [job_dir])
-                return FileResponse(mp4_host_path, media_type="video/mp4", filename=mp4_filename)
-
-            # --- Standard ZIP Generation ---
+                await asyncio.wait_for(worker.run_container(command, job.cancelled, report), worker.TIMEOUT)
+                worker.check_file(result, b"ftyp", 4)
             else:
-                await manager.send_progress("Rendering complete. Compressing frames into ZIP...", client_id)
-                zip_base = os.path.join(job_dir, f"render_{client_id}")
-                shutil.make_archive(zip_base, "zip", output_dir)
-                zip_host_path = f"{zip_base}.zip"
-
-                job.status = "Completed"
-                db.commit()
-
-                background_tasks.add_task(cleanup_files, [], [job_dir])
-                return FileResponse(zip_host_path, media_type="application/zip", filename=f"render_{client_id}.zip")
-
+                await report("Packaging frames...")
+                result = root / "result.zip"
+                await asyncio.to_thread(worker.package_frames, images, result)
+            if job.cancelled.is_set():
+                raise HTTPException(499, "Job cancelled.")
+            if result.stat().st_size > worker.MAX_OUTPUT:
+                raise HTTPException(413, "Artifact exceeds the output limit.")
+            saved = False
+            job.finalizing = True
+            if job.owner:
+                try:
+                    saved = await asyncio.to_thread(artifacts.save, job.owner, safe_filename, result)
+                except (OSError, sqlite3.Error):
+                    logger.exception("Unable to retain output")
+            record.status = "Completed"
+            db.commit()
+            background_tasks.add_task(shutil.rmtree, root, ignore_errors=True)
+            delivered = True
+            return FileResponse(result, filename=f"render_{client_id}{result.suffix}",
+                                headers={"X-Artifact-Saved": str(saved).lower()})
+        finally:
+            gpu_lock.release()
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "Worker time limit reached.")
+    except OSError:
+        logger.exception("Worker or filesystem unavailable")
+        raise HTTPException(503, "Check Docker availability and worker storage.")
     finally:
-        current_queue_count = max(0, current_queue_count - 1)
-        cancelled_clients.discard(client_id)
-        client_cancel_tokens.pop(client_id, None)
-        active_processes.pop(client_id, None)
-        active_containers.pop(client_id, None)
-        db.close()
+        if jobs.get(client_id) is job:
+            jobs.pop(client_id)
+        if root and not delivered:
+            shutil.rmtree(root, ignore_errors=True)
+        try:
+            if not delivered and db.is_active:
+                record.status = "Cancelled" if job.cancelled.is_set() else "Failed"
+                db.commit()
+        finally:
+            db.close()
+
+
+if os.getenv("SERVE_FRONTEND") == "1":
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=Path(__file__).resolve().parents[1] / "frontend/dist", html=True))

@@ -7,7 +7,7 @@ function generateSecureId(length = 16) {
     window.crypto.getRandomValues(array);
     return Array.from(array, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, length);
   }
-  return Math.random().toString(36).substring(2, 12);
+  throw new Error("Secure browser randomness is required.");
 }
 
 export default function App() {
@@ -18,6 +18,11 @@ export default function App() {
   const [progress, setProgress] = useState("");
 
   const [selectedFile, setSelectedFile] = useState(null);
+
+  const [scenePath, setScenePath] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [saved, setSaved] = useState([]);
+  const [historyMessage, setHistoryMessage] = useState("");
 
   // Settings State
   const [engine, setEngine] = useState("CYCLES");
@@ -34,8 +39,6 @@ export default function App() {
   const fileInputRef = useRef(null);
   const currentClientIdRef = useRef(null);
   const currentCancelTokenRef = useRef(null);
-  const abortControllerRef = useRef(null);
-  const wsRef = useRef(null);
 
   const getBackendUrls = () => {
     const backendHost = import.meta.env.VITE_BACKEND_HOST || window.location.hostname || "localhost";
@@ -47,6 +50,38 @@ export default function App() {
       httpBase: `${httpProto}://${backendHost}:${backendPort}`,
       wsBase: `${wsProto}://${backendHost}:${backendPort}`
     };
+  };
+
+  const loadSaved = async () => {
+    setHistoryMessage("Loading saved renders…");
+    try {
+      const response = await fetch(getBackendUrls().httpBase + "/results", {
+        headers: { "X-API-Key": apiKey },
+      });
+      if (!response.ok) throw new Error("Saved renders require an individual worker key.");
+      const results = await response.json();
+      setSaved(results);
+      setHistoryMessage(results.length ? "" : "No saved renders for this key.");
+    } catch (err) {
+      setSaved([]);
+      setHistoryMessage(err.message);
+    }
+  };
+
+  const downloadSaved = async (item) => {
+    try {
+      const response = await fetch(getBackendUrls().httpBase + "/results/" + item.id, {
+        headers: { "X-API-Key": apiKey },
+      });
+      if (!response.ok) throw new Error("This file has expired or is unavailable.");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = `render_${item.id}.${item.format.toLowerCase()}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (err) {
+      setHistoryMessage(err.message);
+    }
   };
 
   const handleDragOver = (e) => {
@@ -91,6 +126,7 @@ export default function App() {
       setError("File exceeds the 500 MB maximum size limit.");
       return;
     }
+    setScenePath("");
     setSelectedFile(file);
   };
 
@@ -118,27 +154,25 @@ export default function App() {
       try {
         const headers = {};
         if (cancelToken) headers["X-Cancel-Token"] = cancelToken;
-        if (import.meta.env.VITE_API_KEY) headers["X-API-Key"] = import.meta.env.VITE_API_KEY;
+        if (apiKey) headers["X-API-Key"] = apiKey;
 
-        await fetch(`${httpBase}/cancel/${clientId}`, {
+        const response = await fetch(`${httpBase}/cancel/${clientId}`, {
           method: "POST",
           headers
         });
+        if (!response.ok) throw new Error("Cancellation was not confirmed. Check the job and retry.");
       } catch (err) {
-        console.warn("Cancel request error:", err);
+        setError(err.message || "Unable to confirm cancellation.");
       }
     }
 
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-
-    if (wsRef.current) {
-      wsRef.current.close();
-    }
   };
 
   const sendToProviderNode = async (file) => {
+    if (!window.crypto?.getRandomValues) {
+      setError("Open RenderVerse in a browser with secure randomness.");
+      return;
+    }
     setIsRendering(true);
     setProgress("Connecting to GPU node...");
     setError(null);
@@ -151,14 +185,11 @@ export default function App() {
     currentClientIdRef.current = clientId;
     currentCancelTokenRef.current = cancelToken;
 
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
 
     let ws = null;
 
     try {
       ws = new WebSocket(`${wsBase}/ws/${clientId}`);
-      wsRef.current = ws;
 
       ws.onmessage = (event) => {
         setProgress(event.data);
@@ -171,6 +202,7 @@ export default function App() {
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, 500);
         ws.onopen = () => {
+          ws.send(cancelToken);
           clearTimeout(timer);
           resolve();
         };
@@ -178,6 +210,7 @@ export default function App() {
 
       const formData = new FormData();
       formData.append("file", file);
+      if (scenePath) formData.append("scene_path", scenePath);
       formData.append("client_id", clientId);
       formData.append("engine", engine);
       formData.append("samples", Math.min(Math.max(Number(samples) || 64, 1), 1024));
@@ -188,15 +221,14 @@ export default function App() {
       const headers = {
         "X-Cancel-Token": cancelToken
       };
-      if (import.meta.env.VITE_API_KEY) {
-        headers["X-API-Key"] = import.meta.env.VITE_API_KEY;
+      if (apiKey) {
+        headers["X-API-Key"] = apiKey;
       }
 
       const response = await fetch(`${httpBase}/render`, {
         method: "POST",
         headers,
         body: formData,
-        signal: abortController.signal,
       });
 
       const contentType = response.headers.get("content-type") || "";
@@ -208,6 +240,11 @@ export default function App() {
           errorData.details ||
           errorData.error ||
           "Render failed in the container.";
+        if (response.status === 499) {
+          setProgress("Job cancelled.");
+          setError(null);
+          return;
+        }
         throw new Error(msg);
       }
 
@@ -228,7 +265,8 @@ export default function App() {
       }
 
       setRenderResult({ url: fileUrl, format: actualFormat });
-      setProgress("Render complete!");
+      const retained = response.headers.get("X-Artifact-Saved") === "true";
+      setProgress(retained ? "Render complete. Saved to worker history." : "Render complete. Download available in this tab.");
 
       const a = document.createElement("a");
       a.href = fileUrl;
@@ -248,21 +286,14 @@ export default function App() {
       setSelectedFile(null);
 
     } catch (err) {
-      if (err.name === "AbortError" || (err.message && err.message.toLowerCase().includes("cancel"))) {
-        setError("Render cancelled. The GPU has been released for the next task in the queue.");
-        setProgress("Job cancelled by user.");
-      } else {
-        setError(err.message || "Failed to communicate with provider node.");
-      }
+      setError(err.message || "Failed to communicate with provider node.");
     } finally {
       setIsRendering(false);
       currentClientIdRef.current = null;
       currentCancelTokenRef.current = null;
-      abortControllerRef.current = null;
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         ws.close();
       }
-      wsRef.current = null;
     }
   };
 
@@ -293,6 +324,20 @@ export default function App() {
         {activeTab === 'upload' && (
           <>
             <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", marginBottom: "2rem", backgroundColor: "#FFFFFF", padding: "1.5rem", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.08)" }}>
+              <details>
+                <summary>Private worker access</summary>
+                <label>Worker key (optional)
+                  <input type="password" autoComplete="off" disabled={isRendering}
+                    value={apiKey} onChange={e => {
+                      setApiKey(e.target.value);
+                      setSaved([]);
+                      setHistoryMessage("");
+                      history.forEach(item => URL.revokeObjectURL(item.url));
+                      setHistory([]);
+                      setRenderResult(null);
+                    }} />
+                </label>
+              </details>
               <div style={{ display: "flex", gap: "1.5rem" }}>
                 <div style={{ flex: 1 }}>
                   <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "600", marginBottom: "0.5rem", color: "#5F6368", textTransform: "uppercase", letterSpacing: "0.5px" }}>
@@ -440,6 +485,14 @@ export default function App() {
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "1.5rem" }}>
                     <div style={{ backgroundColor: "#FFFFFF", padding: "1rem 2rem", borderRadius: "8px", border: "1px solid #DADCE0", boxShadow: "0 1px 2px rgba(0,0,0,0.05)" }}>
                       <p style={{ margin: "0 0 0.25rem 0", fontWeight: "600", color: "#202124", fontSize: "1.1rem" }}>{selectedFile.name}</p>
+                      {selectedFile.name.toLowerCase().endsWith(".zip") && (
+                        <label style={{ display: "block", margin: "1rem 0" }}>
+                          Main scene path (required for multiple scenes)
+                          <input style={{ display: "block", width: "100%", padding: "0.5rem" }}
+                            value={scenePath} placeholder="project/main.blend"
+                            onChange={e => setScenePath(e.target.value)} />
+                        </label>
+                      )}
                       <p style={{ margin: 0, fontSize: "0.85rem", color: "#5F6368" }}>{(selectedFile.size / (1024 * 1024)).toFixed(2)} MB</p>
                     </div>
                     <div style={{ display: "flex", gap: "1.5rem" }}>
@@ -557,6 +610,21 @@ export default function App() {
         {activeTab === 'history' && (
           <div style={{ backgroundColor: "#FFFFFF", borderRadius: "12px", boxShadow: "0 4px 6px -1px rgba(0, 0, 0, 0.1)", padding: "2.5rem" }}>
             <h2 style={{ margin: "0 0 1.5rem 0", color: "#202124", fontSize: "1.5rem" }}>Recent Renders</h2>
+            {apiKey && (
+              <section style={{ marginBottom: "2rem" }}>
+                <button onClick={loadSaved} disabled={historyMessage === "Loading saved renders…"}>
+                  Load saved renders from worker
+                </button>
+                <p role="status">{historyMessage}</p>
+                {saved.map(item => (
+                  <p key={item.id}>
+                    <button onClick={() => downloadSaved(item)}>Download {item.format}</button>
+                    {" "}{item.filename} · Expires {new Date(item.expires * 1000).toLocaleString()}
+                  </p>
+                ))}
+              </section>
+            )}
+            <h3>This tab</h3>
             {history.length === 0 ? (
               <p style={{ color: "#5F6368", textAlign: "center", padding: "2rem 0" }}>No renders yet. Upload a file to get started.</p>
             ) : (

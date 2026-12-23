@@ -1,16 +1,36 @@
-# Render Verse
+# RenderVerse
 
-Render Verse is a decentralized GPU computing node designed to process heavy workloads. Currently functioning as a distributed 3D rendering farm for Blender (Cycles & Eevee), the platform is actively expanding to support distributed Machine Learning training (PyTorch, TensorFlow, etc.) using isolated Docker containers.
+RenderVerse currently runs Blender jobs on one operator-managed NVIDIA worker. The [roadmap](ROADMAP.md) tracks the phases. The [architecture and security review](ARCHITECTURE.md) describes the trust boundary, remaining risks and plans for ML and editor integration.
 
-## Features
+## Run the private pilot
 
-*   **Decentralized Rendering:** Upload `.blend` files or zipped project folders containing textures.
-*   **Dynamic Workload Routing:** FastAPI backend automatically handles queueing and GPU locking.
-*   **Isolated Environments:** Executes tasks inside secure Docker containers (`renderverse-node:5.2` and `linuxserver/ffmpeg`).
-*   **Flexible Outputs:** Receive rendered results as single images (`.png`), video sequences (`.mp4`), or raw frame archives (`.zip`).
-*   **Live Terminal:** Real-time WebSocket updates of the render/training progress directly in the browser.
+Use trusted scenes on a dedicated machine. After the prerequisites and installation below, start Docker Desktop, activate the backend Python environment and run `python launch.py` from the repository root. Open **http://127.0.0.1:8000**. The launcher checks both local images, installs missing frontend dependencies, builds the website and serves the UI and API together on loopback. The first build needs npm registry access. Stop with Ctrl+C after jobs finish.
 
----
+For direct development use the two-server commands below. Allow only explicit browser origins with `ALLOWED_ORIGINS` (comma separated). The defaults allow the local Vite UI and the loopback launcher. Keep one Uvicorn process.
+
+### Keys and retention
+
+- Local development allows trusted loopback requests by default. Set `ENV=production` to require configured credentials. This switch alone does not make the service public-ready.
+- For a managed pilot set `RENDERVERSE_USER_KEYS` to comma-separated, distinct random keys, one per person. Generate each privately with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Supply values through the worker environment. Individual keys take precedence over the optional shared `RENDERVERSE_API_KEY`.
+- Enter the individual key under **Private worker access**. After a refresh re-enter the same key and select **History → Load saved renders from worker**. Key rotation changes ownership lookup. Shared-key and guest sessions get immediate downloads only. Avoid entering keys over plain HTTP outside loopback.
+- `GET /results` lists up to 100 unexpired results and `GET /results/{id}` downloads one. Send the individual key in `X-API-Key`. Default retention is 24 hours with a 4096 MiB shared store. Configure `ARTIFACT_TTL_HOURS` and `ARTIFACT_STORE_MB`. A response header of `X-Artifact-Saved: false` means keep the immediate download.
+- API clients send a random 32–128 character URL-safe `X-Cancel-Token` with the upload and cancellation. Send the same token as the first WebSocket text message. Production requires the token. For the command-line checks supply your individual key as the client's `RENDERVERSE_API_KEY` in a separate shell.
+- Default limits are 2 CPUs, 4096 MiB host memory, 256 processes and 1800 seconds per container. Configure `WORKER_CPUS`, `WORKER_MEMORY_MB`, `JOB_TIMEOUT_SECONDS`, `MAX_OUTPUT_MB`, `MAX_UPLOAD_MB` and `MAX_EXTRACTED_MB`. Output size checks happen after generation. Provision disk quotas separately.
+
+### Blender compatibility
+
+Use a packed .blend or a ZIP with relative linked paths. For several scenes specify the exact ZIP path, for example `shots/main.blend`. Use stored or deflated ZIP entries. Test missing textures visually. Blender can finish with placeholder materials. Projects requiring auto-run scripts, unavailable add-ons, absolute paths, external caches or newer Blender versions may fail or render differently. Eevee requires suitable headless graphics support. Output is PNG, PNG sequence ZIP or H.264 MP4 at 24 fps.
+
+From `backend` run the following with a fresh output directory per test. The second command performs three real renders. It checks the single image and frames 11–12 as ZIP and video. Add `--ffprobe` for a decoded video frame count when installed.
+
+```bash
+python tests/check_render_worker.py
+python tests/check_blender_project.py ../test_scene.blend --output ../check-cycles
+python tests/check_blender_project.py project.zip --scene shots/main.blend --output ../check-project
+python tests/check_blender_project.py ../test_scene.blend --engine BLENDER_EEVEE --output ../check-eevee
+```
+
+Repeat with owned scenes containing packed textures, linked libraries, non-ASCII filenames, baked simulations and large geometry. Record Blender version, GPU, missing assets, frame dimensions and visual differences from local reference frames. Check that ambiguous archives, missing scenes and damaged inputs fail clearly.
 
 ## Prerequisites
 
@@ -29,9 +49,9 @@ Before you begin, ensure you have the following installed on your system:
 ### 1. Clone the Repository
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/kavishselvarasu/RenderVerse.git
 
-cd <your-repo-directory>
+cd RenderVerse
 ```
 
 ### 2. Backend Setup (FastAPI)
@@ -68,7 +88,7 @@ source venv/bin/activate
 #### Install the required Python packages:
 
 ```Bash
-pip install fastapi uvicorn sqlalchemy python-multipart websockets
+pip install fastapi uvicorn sqlalchemy python-multipart websockets pytest httpx
 ```
 
 From the backend directory, check for the local Blender image and pull the encoder. If the Blender image is missing, build it first with `docker build -t renderverse-node:5.2 .`. See [Phase 1 checks](ROADMAP.md) for validation.
@@ -90,7 +110,7 @@ cd frontend
 #### Install the Node dependencies:
 
 ```Bash
-npm install
+npm ci
 ```
 
 ## Running the Application
@@ -100,10 +120,10 @@ You need to run both the backend and frontend servers simultaneously in separate
 #### From the backend directory (ensure your virtual environment is activated):
 
 ```Bash
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-The API will be available at http://localhost:8000 or your local IP address.
+The API will be available at http://127.0.0.1:8000.
 
 ### Start the Frontend
 #### From the frontend directory:
@@ -131,5 +151,3 @@ Vite will provide a localhost URL (usually http://localhost:5173). Open this in 
 * Docker & Windows nvidia-smi: If you are running Docker via WSL2 on Windows, running nvidia-smi in your Windows command prompt will not show the Docker processes in the process list. This is normal. You can verify the GPU is being used by looking at the Memory-Usage spike in nvidia-smi or monitoring the Live Terminal in the Web UI for the DEVICE_LOG: Found... message.
 
 * Out of Memory (OOM) Errors: If your container instantly crashes without rendering, your scene (e.g., dense particle hair or high-res textures) may exceed your GPU's VRAM capacity. Try lowering the sample count, reducing texture sizes, or switching to Eevee.
-
-* Network Access: If accessing from another device on your network, ensure the React app's fetch and WebSocket URLs are pointing to the Host machine's local IP address (e.g., 100.x.x.x:8000) instead of localhost.
