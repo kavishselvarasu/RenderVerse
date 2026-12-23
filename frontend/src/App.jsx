@@ -31,6 +31,7 @@ export default function App() {
 
   // Settings State
   const [engine, setEngine] = useState("CYCLES");
+  const [fps, setFps] = useState(24);
   const [samples, setSamples] = useState(64);
   const [startFrame, setStartFrame] = useState(1);
   const [endFrame, setEndFrame] = useState(1);
@@ -219,11 +220,17 @@ export default function App() {
 
 
     let ws = null;
+    let sampleLimit = "";
+    let lastSample = "";
 
     try {
       ws = new WebSocket(`${wsBase}/ws/${clientId}`);
 
       ws.onmessage = (event) => {
+        const limit = event.data.match(/^DEVICE_LOG: Cycles sample limit (\d+)$/);
+        if (limit) sampleLimit = limit[1];
+        const sample = event.data.match(/\bSample\s+(\d+\s*\/\s*\d+)/i);
+        if (sample) lastSample = sample[1];
         setProgress(event.data);
       };
 
@@ -242,6 +249,7 @@ export default function App() {
 
       const formData = new FormData();
       formData.append("file", file);
+      if (!inspect && outputFormat === "MP4") formData.append("fps", fps);
       formData.append("camera_mode", cameraMode);
       formData.append("inspect_only", String(inspect));
       if (scenePath) formData.append("scene_path", scenePath);
@@ -304,7 +312,7 @@ export default function App() {
         actualFormat = "ZIP";
       }
 
-      setRenderResult({ url: fileUrl, format: actualFormat });
+
       const retained = response.headers.get("X-Artifact-Saved") === "true";
       setProgress(retained ? "Render complete. Saved to worker history." : "Render complete. Download available in this tab.");
 
@@ -320,8 +328,17 @@ export default function App() {
         filename: file.name,
         url: fileUrl,
         format: actualFormat,
+        details: [
+          engine === "CYCLES" ? "Cycles" : "Eevee", cameras[cameraMode],
+          sampleLimit === String(samples) ? "Cycles sample limit " + sampleLimit : samples + " samples requested",
+          sampleLimit && sampleLimit !== String(samples) && "Blender limit " + sampleLimit,
+          still ? "Frame " + first : count + " frames (" + range + ")",
+          actualFormat === "MP4" && videoTiming,
+          lastSample && "Last sample log " + lastSample,
+        ].filter(Boolean).join(" · "),
         timestamp: new Date().toLocaleString()
       };
+      setRenderResult(newHistoryItem);
       setHistory((prev) => [newHistoryItem, ...prev]);
       setSelectedFile(null);
       setOutputFormat("");
@@ -341,7 +358,8 @@ export default function App() {
   };
 
   const cameras = { scene: "Scene camera", auto: "Auto Camera", turntable: "360° Turntable" };
-  const formats = { PNG: "Single image", MP4: "Video · 24 fps", ZIP: "PNG sequence" };
+  const videoTiming = fps + " fps · " + (count / fps).toFixed(2) + " s";
+  const formats = { PNG: "Single image", MP4: "Video · " + fps + " fps", ZIP: "PNG sequence" };
   const summary = [
     ["Project", selectedFile?.name || "No file selected"],
     ["Format", outputFormat || "Choose a format"],
@@ -351,7 +369,7 @@ export default function App() {
     [still ? "Frame" : "Frames", outputFormat && validFrame(first) && validFrame(last) && count > 0 ? range : "—"],
   ];
   if (outputFormat === "MP4" && count >= 2 && validFrame(first) && validFrame(last)) {
-    summary.push(["Video length", (count / 24).toFixed(2) + " s"]);
+    summary.push(["Playback", videoTiming]);
   }
 
   return <>
@@ -399,7 +417,7 @@ export default function App() {
               </>}
             </section>
             <section>
-              <h2>Output format <Help name="Output format">PNG renders one still. MP4 plays a video at 24 frames per second. ZIP keeps every frame as a separate PNG for editing.</Help></h2>
+              <h2>Output format <Help name="Output format">PNG renders one still. MP4 combines the selected frames into one video. ZIP keeps every frame as a separate PNG for editing.</Help></h2>
               <div className="formats" role="radiogroup" aria-label="Output format" aria-required="true">
                 {Object.entries(formats).map(([format, description]) =>
                   <label key={format}>
@@ -417,6 +435,11 @@ export default function App() {
                     <input id="end" type="number" min={first + 1} placeholder="Last frame" disabled={isRendering} value={endFrame} onChange={e => setEndFrame(e.target.value)} />
                   </Field>}
                 </div>
+                {outputFormat === "MP4" && <Field label="Playback speed" tip="24 fps is the default. Lower rates play the same frames more slowly. For smoother motion, render more animated frames.">
+                  <select id="fps" disabled={isRendering} value={fps} onChange={e => setFps(Number(e.target.value))}>
+                    {[8, 12, 15, 24, 25, 30, 48, 50, 60].map(rate => <option key={rate} value={rate}>{rate} fps</option>)}
+                  </select>
+                </Field>}
                 {canUseScene && !still && <button disabled={isRendering} onClick={() => { setStartFrame(sceneInfo.first); setEndFrame(sceneInfo.last); }}>Use scene frames ({sceneInfo.first}–{sceneInfo.last})</button>}
                 {sceneInfo && validFrame(last) && (first < sceneInfo.first || last > sceneInfo.last) && <p>Selected frames extend outside the saved range.</p>}
               </>}
@@ -429,7 +452,7 @@ export default function App() {
                     <option value="CYCLES">Cycles</option><option value="BLENDER_EEVEE">Eevee</option>
                   </select>
                 </Field>
-                <Field label="Samples" tip="More samples can reduce noise and increase render time. Try 8 for a quick Cycles preview or 64 for a cleaner result.">
+                <Field label="Samples" tip="RenderVerse defaults to 64 samples per pixel in Cycles. Higher values reduce noise and take longer. Adaptive sampling can stop early. Frame range and playback speed control video length.">
                   <input id="samples" type="number" min="1" max="1024" value={samples} disabled={isRendering} onChange={e => setSamples(e.target.value)} />
                 </Field>
               </div>
@@ -456,12 +479,13 @@ export default function App() {
           <aside>
             {renderResult && <section className="result">
               <h2>Render complete</h2>
+              <p>{renderResult.filename}<small>{renderResult.details}</small></p>
               {renderResult.format === "PNG" && <img src={renderResult.url} alt="Rendered frame" />}
               {renderResult.format === "MP4" && <video controls src={renderResult.url} />}
               <a className="primary" href={renderResult.url} download={'render_verse_output.' + renderResult.format.toLowerCase()}>Download {renderResult.format}</a>
             </section>}
             <section>
-              <h2>Render summary</h2>
+              <h2>{renderResult ? "Next render" : "Render summary"}</h2>
               <dl>{summary.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
               {isRendering ? <button className="cancel" onClick={handleCancelRender}>{checking ? "Cancel check" : "Cancel render"}</button> :
                 <>
@@ -484,7 +508,7 @@ export default function App() {
             <button onClick={() => downloadSaved(item)}>Download {item.format}</button></div>)}
         </section>}
         <section><h2>This tab</h2>{!history.length && <p>No renders yet.</p>}
-          {history.map(item => <div className="file" key={item.id}><Icon name={item.format} /><div>{item.filename}<small>{item.timestamp}</small></div>
+          {history.map(item => <div className="file" key={item.id}><Icon name={item.format} /><div>{item.filename}<small>{item.timestamp}</small><small>{item.details}</small></div>
             <a href={item.url} download={'render_' + item.filename + '.' + item.format.toLowerCase()}>Download {item.format}</a></div>)}
         </section>
       </>}

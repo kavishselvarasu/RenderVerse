@@ -12,6 +12,8 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 
 ## Phase 2 evidence
 
+Chromium submitted the Wolf turntable through the Cloud CPU adapter at 10% resolution. Blender reported a Cycles sample limit of 64. FFprobe confirmed 16 frames at 8 fps and a duration of 2.00 seconds. Repeat at full resolution on the NVIDIA worker.
+
 See the [security review and release gates](ARCHITECTURE.md) and [compatibility checks](README.md). Cloud tested a non-root Docker probe with read-only input and root filesystems and a writable output directory. A separate CPU adapter exercised Blender 5.2.6 and FFmpeg with a multi-scene ZIP and frame numbers 11–12. The revised Docker images and mount permissions need Windows NVIDIA validation. External jobs remain out of scope until the release gates are met.
 
 ## Phase 1 evidence

@@ -51,7 +51,7 @@ section, details, .terminal {
 section > * + *, details > .field { margin-top: 16px }
 p, small, dt { color: var(--muted); font-size: 14px }
 small { display: block; font-size: 13px }
-.file, .report, .terminal p, dd, .error { overflow-wrap: anywhere }
+.file, .report, .result p, .terminal p, dd, .error { overflow-wrap: anywhere }
 .file { gap: 14px; padding: 14px 0; border-top: 1px solid var(--line) }
 .file div { flex: 1; min-width: 0 }
 .file svg, .drop svg, .formats svg { color: var(--blue) }

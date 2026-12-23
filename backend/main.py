@@ -265,6 +265,7 @@ async def render_blend(
     inspect_only: bool = Form(False),
     camera_mode: str = Form("scene"),
     samples: int = Form(64),
+    fps: int = Form(24, ge=1, le=60),
     start_frame: int = Form(1),
     end_frame: int = Form(1),
     output_format: str = Form("ZIP"),
@@ -384,6 +385,8 @@ async def render_blend(
             f"bpy.context.scene.cycles.samples = {int(samples)}\n"
             "if hasattr(getattr(bpy.context.scene, 'eevee', None), 'taa_render_samples'):\n"
             f"    bpy.context.scene.eevee.taa_render_samples = {int(samples)}\n"
+            "if bpy.context.scene.render.engine == 'CYCLES':\n"
+            "    print('DEVICE_LOG: Cycles sample limit', bpy.context.scene.cycles.samples, flush=True)\n"
             "bpy.context.scene.cycles.device = 'GPU'\n"
         )
 
@@ -432,7 +435,7 @@ async def render_blend(
                 video.mkdir()
                 result = video / "result.mp4"
                 command = worker.sandbox("ffmpeg_" + root.name, frames, video) + [
-                    "--entrypoint", "ffmpeg", "linuxserver/ffmpeg", "-nostdin", "-framerate", "24",
+                    "--entrypoint", "ffmpeg", "linuxserver/ffmpeg", "-nostdin", "-framerate", str(fps),
                     "-start_number", str(start_frame), "-i", "/input/frame_%04d.png",
                     "-frames:v", str(len(images)), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "/output/result.mp4"

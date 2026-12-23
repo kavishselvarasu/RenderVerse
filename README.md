@@ -30,7 +30,9 @@ API clients can submit the same multipart request to `POST /render` with `inspec
 
 ### Blender compatibility
 
-Use a packed .blend or a ZIP with relative linked paths. For several scenes specify the exact ZIP path, for example `shots/main.blend`. Use stored or deflated ZIP entries. Test missing textures visually. Blender can finish with placeholder materials. Projects requiring auto-run scripts, unavailable add-ons, absolute paths, external caches or newer Blender versions may fail or render differently. Eevee requires suitable headless graphics support. Output is PNG, PNG sequence ZIP or H.264 MP4 at 24 fps.
+Use a packed .blend or a ZIP with relative linked paths. For several scenes specify the exact ZIP path, for example `shots/main.blend`. Use stored or deflated ZIP entries. Test missing textures visually. Blender can finish with placeholder materials. Projects requiring auto-run scripts, unavailable add-ons, absolute paths, external caches or newer Blender versions may fail or render differently. Eevee requires suitable headless graphics support. Output is PNG, PNG sequence ZIP or H.264 MP4 with selectable playback speed (default 24 fps). At 8 fps the same 16 frames last two seconds.
+
+RenderVerse requests 64 samples by default. In Cycles this controls per-pixel quality within each frame. Adaptive sampling can stop early. A progress line such as `Sample 1/64` is an intermediate update. The completed card and this tab’s history show the Cycles limit read back from Blender when available, otherwise the request. They also show the last sample update received if the worker emits one. A log update cannot certify the exact work done for every pixel.
 
 From `backend` run the following with a fresh output directory per test. The second command performs three real renders. It checks the single image and frames 11–12 as ZIP and video. Add `--ffprobe` for a decoded video frame count when installed.
 

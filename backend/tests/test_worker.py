@@ -164,3 +164,28 @@ def test_scene_check_skips_gpu_and_cleans_up(client, monkeypatch):
 def test_camera_inputs(client):
     assert submit(client, {"camera_mode": "invalid"}).status_code == 400
     assert submit(client, {"camera_mode": "turntable", "end_frame": 1}).status_code == 400
+
+
+@pytest.mark.parametrize("settings,rate,samples", [({}, "24", 64), ({"fps": 8, "samples": 12}, "8", 12)])
+def test_video_settings(client, monkeypatch, settings, rate, samples):
+    async def render(command, cancelled, report):
+        index = command.index("-v")
+        src = main.Path(command[index + 1].removesuffix(":/input:ro"))
+        out = main.Path(command[index + 3].removesuffix(":/output:rw"))
+        if "-framerate" in command:
+            assert command[command.index("-framerate") + 1] == rate
+            assert command[command.index("-frames:v") + 1] == "2"
+            (out / "result.mp4").write_bytes(b"0000ftypfixture")
+        else:
+            assert f"cycles.samples = {samples}\n" in (src / "enable_gpu.py").read_text()
+            for frame in (1, 2):
+                (out / f"frame_{frame:04d}.png").write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+
+    monkeypatch.setattr(worker, "run_container", render)
+    response = submit(client, {"output_format": "MP4", "end_frame": 2, **settings})
+    assert response.content == b"0000ftypfixture"
+
+
+def test_invalid_fps(client):
+    for fps in (0, 61, "invalid"):
+        assert submit(client, {"fps": fps}).status_code == 422
