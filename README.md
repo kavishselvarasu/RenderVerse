@@ -1,5 +1,7 @@
 # RenderVerse
 
+Read the [project handbook and agent handoff](HANDOFF.md) for Windows training, clean installation, architecture, test evidence and next steps.
+
 The [Phase 3 training guide](ml/README.md) covers the optional trusted PyTorch image and the Train tab.
 
 RenderVerse currently runs Blender jobs on one operator-managed NVIDIA worker. The [roadmap](ROADMAP.md) tracks the phases. The [architecture and security review](ARCHITECTURE.md) describes the trust boundary, remaining risks and plans for ML and editor integration.
