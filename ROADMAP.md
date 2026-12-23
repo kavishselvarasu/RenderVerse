@@ -4,7 +4,7 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 
 | Phase and goal | Status | Acceptance checks | Pull request |
 | --- | --- | --- | --- |
-| 1. Establish a repeatable Blender rendering baseline | Worker check passed · manual checks pending | Download a readable frame, observe live logs, cancel an active job, and verify that the next job completes on the GPU worker. | [Draft PR #1](https://github.com/kavishselvarasu/RenderVerse/pull/1) |
+| 1. Establish a repeatable Blender rendering baseline | Rendering checks passed · awaiting review | Download a readable frame, observe live logs, cancel an active job, and verify that the next job completes on the GPU worker. | [Draft PR #1](https://github.com/kavishselvarasu/RenderVerse/pull/1) |
 | 2. Run external jobs safely | Planned | Demonstrate owner-only job access, bounded uploads and extraction, isolated workers, resource and time limits, and artifact retrieval and expiry across restarts. | Pending |
 | 3. Train on one node | Planned | Complete a trusted PyTorch training run, stream epoch metrics and VRAM readings, and reload the downloaded model for a repeatable prediction. | Pending |
 | 4. Schedule across nodes | Planned | Register two workers, route by available resources, detect a lost heartbeat, and retry with a single published result. | Pending |
@@ -20,7 +20,7 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 | NVIDIA worker | Windows worker check passed with Blender 5.2.2 LTS. Both jobs reported an NVIDIA GeForce RTX 3050 Laptop GPU via CUDA. The cancellation endpoint returned 200 and the first render returned 499. The queued render finished 8/8 samples and returned HTTP 200 with a 1,595,312-byte PNG. |
 | Windows output | The supplied 1920 × 1080 image shows the rendered cube. A separate post-test Docker snapshot showed no running containers. |
 | Windows GPU monitoring | Across 25 device-wide samples at two-second intervals, utilization peaked at 94%, VRAM at 1,656 MiB of 4,096 MiB, temperature at 77.19 °C and power at 31.57 W. Utilization returned to 0% and memory to 904 MiB. These sampled peaks include other applications. |
-| Remaining worker evidence | Verify that clicking Cancel Render during a multi-frame job stops its container and records Cancelled. |
+| Browser cancellation | The Windows tester confirmed that Cancel Render stopped the multi-frame job and its container disappeared from Docker Desktop. The SQLite status for this manual run was not independently checked. |
 
 The temporary CPU adapter was limited to the tracked scene. The repository's normal render path requires Docker and NVIDIA. The development check's `--allow-cpu` option only relaxes the device-log check.
 
