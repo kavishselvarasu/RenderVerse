@@ -12,6 +12,8 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 
 ## Phase 2 evidence
 
+Performance reports and CSV export passed a 16-frame Wolf browser run with reduced-resolution CPU Blender and simulated GPU readings. The CSV included frames 1–16 once each. Verify device measurements on the Windows worker before using them in research.
+
 Cloud Chromium displayed Blender frame writes and a rolling ETA on the 16-frame Wolf CPU test. For Windows validation, compare load, VRAM, temperature and power with `nvidia-smi` while rendering. Confirm the counter advances once per frame, samples restart, encoding follows the final frame and cancellation stops updates.
 
 Chromium submitted the Wolf turntable through the Cloud CPU adapter at 10% resolution. Blender reported a Cycles sample limit of 64. FFprobe confirmed 16 frames at 8 fps and a duration of 2.00 seconds. Repeat at full resolution on the NVIDIA worker.

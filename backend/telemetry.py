@@ -79,6 +79,7 @@ def gpu_readings():
 
 class RenderMonitor:
     def __init__(self, first, last, report):
+        self.origin = time.monotonic()
         self.first = first
         self.total = last - first + 1
         self.report = report
@@ -95,13 +96,14 @@ class RenderMonitor:
         }))
         await self.report(stage)
 
-    async def update(self):
+    async def update(self, *, measurement=None):
         eta = None
         if self.durations and self.done < self.total:
             mean = sum(self.durations) / len(self.durations)
             elapsed = time.monotonic() - self.started if self.started is not None else 0
             eta = math.ceil(mean * (self.total - self.done - 1) + max(0, mean - elapsed))
         await self.report("RV_STATUS " + json.dumps({
+            **({"elapsed": round(time.monotonic() - self.origin, 4), **measurement} if measurement else {}),
             "done": self.done, "total": self.total, "eta": eta, "gpus": self.gpus, "sample": self.sample,
             "frame": self.first + self.done if self.started is not None else None,
         }))
@@ -118,14 +120,16 @@ class RenderMonitor:
         if self.done >= self.total or int(event[2]) != self.first + self.done:
             return
         self.sample = None
+        measurement = None
         if event[1] == "START":
             self.started = time.monotonic()
         else:
             if self.started is not None:
                 self.durations.append(time.monotonic() - self.started)
+                measurement = {"written": int(event[2]), "seconds": round(self.durations[-1], 4)}
             self.started = None
             self.done += 1
-        await self.update()
+        await self.update(measurement=measurement)
 
     async def poll(self, cancelled):
         while True:
@@ -135,6 +139,6 @@ class RenderMonitor:
             if self.stopped:
                 cancelled.set()
                 return
-            await self.update()
+            await self.update(measurement={"poll": True})
             await asyncio.sleep(2)
             self.gpus = await asyncio.to_thread(gpu_readings)

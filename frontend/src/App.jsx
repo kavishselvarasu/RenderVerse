@@ -1,3 +1,4 @@
+import PerformanceReport from "./PerformanceReport";
 import RenderProgress from "./RenderProgress";
 import { Field, Help, Icon } from "./Controls";
 import { useState, useRef } from 'react';
@@ -258,6 +259,7 @@ export default function App() {
     let ws = null;
     let sampleLimit = "";
     let lastSample = "";
+    const readings = [];
 
     try {
       const access = await fetch(httpBase + "/worker/access", {
@@ -276,7 +278,9 @@ export default function App() {
       ws.onmessage = (event) => {
         if (currentClientIdRef.current !== clientId) return;
         if (event.data.startsWith("RV_STATUS ")) {
-          setMonitor(JSON.parse(event.data.slice(10)));
+          const status = JSON.parse(event.data.slice(10));
+          if (status.poll || status.written) readings.push(status);
+          setMonitor(status);
           return;
         }
         const limit = event.data.match(/^DEVICE_LOG: Cycles sample limit (\d+)$/);
@@ -387,6 +391,7 @@ export default function App() {
 
       const newHistoryItem = {
         id: clientId,
+        benchmark: { readings, engine, samples: Number(samples), first, last, fps: actualFormat === "MP4" ? fps : null },
         filename: file.name,
         url: fileUrl,
         format: actualFormat,
@@ -548,6 +553,7 @@ export default function App() {
               {renderResult.format === "PNG" && <img src={renderResult.url} alt="Rendered frame" />}
               {renderResult.format === "MP4" && <video controls src={renderResult.url} />}
               <a className="primary" href={renderResult.url} download={'render_verse_output.' + renderResult.format.toLowerCase()}>Download {renderResult.format}</a>
+              <PerformanceReport item={renderResult} />
               <button onClick={newProject}>Render another project</button>
               <small>Find this download in History while the tab stays open.</small>
             </section>}
@@ -578,8 +584,8 @@ export default function App() {
             <button onClick={() => downloadSaved(item)}>Download {item.format}</button></div>)}
         </section>}
         <section><h2>This tab</h2>{!history.length && <p>No renders yet.</p>}
-          {history.map(item => <div className="file" key={item.id}><Icon name={item.format} /><div>{item.filename}<small>{item.timestamp}</small><small>{item.details}</small></div>
-            <a href={item.url} download={'render_' + item.filename + '.' + item.format.toLowerCase()}>Download {item.format}</a></div>)}
+          {history.map(item => <div key={item.id}><div className="file"><Icon name={item.format} /><div>{item.filename}<small>{item.timestamp}</small><small>{item.details}</small></div>
+            <a href={item.url} download={'render_' + item.filename + '.' + item.format.toLowerCase()}>Download {item.format}</a></div><PerformanceReport item={item} /></div>)}
         </section>
       </>}
     </main>

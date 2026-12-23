@@ -39,11 +39,13 @@ def test_frame_progress(monkeypatch):
         monitor = telemetry.RenderMonitor(11, 13, report)
         await monitor.log("RV_START 11")
         assert events[-1]["frame"] == 11 and events[-1]["eta"] is None
+        assert "elapsed" not in events[-1]
         clock[0] += 4
         await monitor.log("RV_WRITTEN 11")
         await monitor.log("RV_WRITTEN 11")
         await monitor.log("RV_WRITTEN 13")
         assert len(events) == 2 and events[-1]["done"] == 1 and events[-1]["eta"] == 8
+        assert (events[-1]["written"], events[-1]["elapsed"], events[-1]["seconds"]) == (11, 4, 4)
         await monitor.log("RV_START 12")
         clock[0] += 2
         await monitor.update()

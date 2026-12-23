@@ -18,7 +18,13 @@ Run only one worker per GPU. If Windows reports 10048, identify the listener bef
 
 During Blender rendering, the job WebSocket reports the current frame and completed writes. The percentage counts saved frames. Sample updates apply to one frame and can restart at 1. After the first frame, estimated time remaining uses up to five recent frame durations. Complex frames can take longer. Queueing, encoding, packaging and transfer are separate. Output checks still run after 100% of frames are written.
 
-Run `nvidia-smi` in the same shell as the backend to check driver access. The worker queries all visible NVIDIA devices about every two seconds during rendering. These are device-wide readings, including other apps. A dash means an unsupported sensor. Live readings are not stored.
+Run `nvidia-smi` in the same shell as the backend to check driver access. The worker queries all visible NVIDIA devices about every two seconds during rendering. These are device-wide readings, including other apps. A dash means an unsupported sensor. The worker does not persist readings.
+
+After completion, open **Performance report** under your download or in **History → This tab**. Download the CSV before reloading, changing keys or closing the tab. Worker history retains eligible render outputs only.
+
+- Each `frame` row measures time between the worker receiving Blender start and write events. Check the reported frame count for missing events. Queue time and video encoding are outside these measurements.
+- Each `poll` row represents one device per sensor query, or an empty reading if unavailable. Blank fields mean unavailable. Elapsed seconds use the worker's monotonic clock from render preparation. Peaks are sampled maxima. Short jobs may have few readings.
+- For research, record hardware, driver, Blender version, scene and resolution separately by run ID. The CSV omits filenames and keys. Keep settings constant across repeated runs and report variation.
 
 Two optional worker settings are disabled by default (zero). Set them in the worker environment before launch. Choose limits based on the device manufacturer's guidance and measured workload requirements.
 

@@ -109,3 +109,8 @@ dd { text-align: right; font-weight: 600; font-size: 14px }
 .meter-label { display: flex; justify-content: space-between; gap: 8px }
 .meter-label strong { color: var(--blue) }
 .monitor dd, .meter-label { font-variant-numeric: tabular-nums }
+.benchmark { padding: 12px 14px; box-shadow: none }
+.benchmark > * + *, .plot { margin-top: 10px }
+.plot { max-width: 520px }
+.plot svg { display: block; width: 100%; color: var(--blue) }
+.plot .meter-label { flex-wrap: wrap }
