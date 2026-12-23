@@ -1,5 +1,15 @@
 import React, { useState, useRef } from 'react';
 
+// Generate cryptographically strong random tokens instead of Math.random()
+function generateSecureId(length = 16) {
+  if (window.crypto && window.crypto.getRandomValues) {
+    const array = new Uint8Array(length);
+    window.crypto.getRandomValues(array);
+    return Array.from(array, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, length);
+  }
+  return Math.random().toString(36).substring(2, 12);
+}
+
 export default function App() {
   const [isDragging, setIsDragging] = useState(false);
   const [isRendering, setIsRendering] = useState(false);
@@ -9,7 +19,7 @@ export default function App() {
 
   const [selectedFile, setSelectedFile] = useState(null);
 
-  // Settings State 
+  // Settings State
   const [engine, setEngine] = useState("CYCLES");
   const [samples, setSamples] = useState(64);
   const [startFrame, setStartFrame] = useState(1);
@@ -20,7 +30,24 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [activeTab, setActiveTab] = useState('upload');
 
+  // Refs for file input and active job cancellation
   const fileInputRef = useRef(null);
+  const currentClientIdRef = useRef(null);
+  const currentCancelTokenRef = useRef(null);
+  const abortControllerRef = useRef(null);
+  const wsRef = useRef(null);
+
+  const getBackendUrls = () => {
+    const backendHost = import.meta.env.VITE_BACKEND_HOST || window.location.hostname || "localhost";
+    const backendPort = import.meta.env.VITE_BACKEND_PORT || "8000";
+    const isSecure = window.location.protocol === "https:";
+    const httpProto = isSecure ? "https" : "http";
+    const wsProto = isSecure ? "wss" : "ws";
+    return {
+      httpBase: `${httpProto}://${backendHost}:${backendPort}`,
+      wsBase: `${wsProto}://${backendHost}:${backendPort}`
+    };
+  };
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -54,8 +81,14 @@ export default function App() {
 
   const validateAndSetFile = (file) => {
     if (!file) return;
-    if (!file.name.endsWith('.blend') && !file.name.endsWith('.zip')) {
-      setError("Invalid file type. Please upload a .blend file.");
+    const lowerName = file.name.toLowerCase();
+    if (!lowerName.endsWith('.blend') && !lowerName.endsWith('.zip')) {
+      setError("Invalid file type. Please upload a .blend or .zip file.");
+      return;
+    }
+    const maxBytes = 500 * 1024 * 1024; // 500 MB client-side guard
+    if (file.size > maxBytes) {
+      setError("File exceeds the 500 MB maximum size limit.");
       return;
     }
     setSelectedFile(file);
@@ -73,48 +106,118 @@ export default function App() {
     }
   };
 
+  const handleCancelRender = async (e) => {
+    if (e) e.stopPropagation();
+    const clientId = currentClientIdRef.current;
+    const cancelToken = currentCancelTokenRef.current;
+    const { httpBase } = getBackendUrls();
+
+    setProgress("Cancelling job and releasing GPU for next queued task...");
+
+    if (clientId) {
+      try {
+        const headers = {};
+        if (cancelToken) headers["X-Cancel-Token"] = cancelToken;
+        if (import.meta.env.VITE_API_KEY) headers["X-API-Key"] = import.meta.env.VITE_API_KEY;
+
+        await fetch(`${httpBase}/cancel/${clientId}`, {
+          method: "POST",
+          headers
+        });
+      } catch (err) {
+        console.warn("Cancel request error:", err);
+      }
+    }
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+
+    if (wsRef.current) {
+      wsRef.current.close();
+    }
+  };
+
   const sendToProviderNode = async (file) => {
     setIsRendering(true);
     setProgress("Connecting to GPU node...");
+    setError(null);
+    setRenderResult(null);
 
-    const clientId = Math.random().toString(36).substring(2, 10);
-    const ws = new WebSocket(`ws://100.81.83.34:8000/ws/${clientId}`);
+    const { httpBase, wsBase } = getBackendUrls();
+    const clientId = generateSecureId(16);
+    const cancelToken = generateSecureId(32);
 
-    ws.onmessage = (event) => {
-      setProgress(event.data);
-    };
+    currentClientIdRef.current = clientId;
+    currentCancelTokenRef.current = cancelToken;
 
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("client_id", clientId);
-    formData.append("engine", engine);
-    formData.append("samples", samples);
-    formData.append("start_frame", startFrame);
-    formData.append("end_frame", endFrame);
-    formData.append("output_format", outputFormat);
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+
+    let ws = null;
 
     try {
-      const response = await fetch("http://100.81.83.34:8000/render", {
-        method: "POST",
-        body: formData,
+      ws = new WebSocket(`${wsBase}/ws/${clientId}`);
+      wsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        setProgress(event.data);
+      };
+
+      ws.onerror = () => {
+        console.warn("WebSocket stream warning: real-time logs may be delayed.");
+      };
+
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 500);
+        ws.onopen = () => {
+          clearTimeout(timer);
+          resolve();
+        };
       });
 
-      const contentType = response.headers.get("content-type");
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("client_id", clientId);
+      formData.append("engine", engine);
+      formData.append("samples", Math.min(Math.max(Number(samples) || 64, 1), 1024));
+      formData.append("start_frame", Math.max(Number(startFrame) || 1, 1));
+      formData.append("end_frame", Math.max(Number(endFrame) || 1, 1));
+      formData.append("output_format", outputFormat);
 
-      // Check for JSON errors from backend
-      if (contentType && contentType.indexOf("application/json") !== -1) {
+      const headers = {
+        "X-Cancel-Token": cancelToken
+      };
+      if (import.meta.env.VITE_API_KEY) {
+        headers["X-API-Key"] = import.meta.env.VITE_API_KEY;
+      }
+
+      const response = await fetch(`${httpBase}/render`, {
+        method: "POST",
+        headers,
+        body: formData,
+        signal: abortController.signal,
+      });
+
+      const contentType = response.headers.get("content-type") || "";
+
+      if (contentType.includes("application/json")) {
         const errorData = await response.json();
-        throw new Error(errorData.details || errorData.error || "Render failed in the container.");
+        const msg =
+          (typeof errorData.detail === "string" ? errorData.detail : null) ||
+          errorData.details ||
+          errorData.error ||
+          "Render failed in the container.";
+        throw new Error(msg);
       }
 
       if (!response.ok) {
-        throw new Error("The provider node rejected the file or crashed.");
+        throw new Error(`The provider node returned error status ${response.status}.`);
       }
 
       const fileBlob = await response.blob();
       const fileUrl = URL.createObjectURL(fileBlob);
 
-      // Determine actual format based on headers returned
       let actualFormat = outputFormat;
       if (contentType.includes("image/png")) {
         actualFormat = "PNG";
@@ -125,8 +228,8 @@ export default function App() {
       }
 
       setRenderResult({ url: fileUrl, format: actualFormat });
+      setProgress("Render complete!");
 
-      // Automatically trigger the download
       const a = document.createElement("a");
       a.href = fileUrl;
       a.download = `render_verse_output.${actualFormat.toLowerCase()}`;
@@ -142,14 +245,24 @@ export default function App() {
         timestamp: new Date().toLocaleString()
       };
       setHistory((prev) => [newHistoryItem, ...prev]);
+      setSelectedFile(null);
 
     } catch (err) {
-      setError(err.message);
+      if (err.name === "AbortError" || (err.message && err.message.toLowerCase().includes("cancel"))) {
+        setError("Render cancelled. The GPU has been released for the next task in the queue.");
+        setProgress("Job cancelled by user.");
+      } else {
+        setError(err.message || "Failed to communicate with provider node.");
+      }
     } finally {
       setIsRendering(false);
-      setSelectedFile(null);
-      if (!renderResult) setProgress("");
-      ws.close();
+      currentClientIdRef.current = null;
+      currentCancelTokenRef.current = null;
+      abortControllerRef.current = null;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
+      wsRef.current = null;
     }
   };
 
@@ -179,7 +292,6 @@ export default function App() {
 
         {activeTab === 'upload' && (
           <>
-            {/* Render Settings Panel */}
             <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", marginBottom: "2rem", backgroundColor: "#FFFFFF", padding: "1.5rem", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.08)" }}>
               <div style={{ display: "flex", gap: "1.5rem" }}>
                 <div style={{ flex: 1 }}>
@@ -189,7 +301,8 @@ export default function App() {
                   <select
                     value={engine}
                     onChange={(e) => setEngine(e.target.value)}
-                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", cursor: "pointer" }}
+                    disabled={isRendering}
+                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", cursor: isRendering ? "not-allowed" : "pointer" }}
                   >
                     <option value="CYCLES">Cycles (GPU Raytraced)</option>
                     <option value="BLENDER_EEVEE">Eevee (Real-time)</option>
@@ -204,6 +317,7 @@ export default function App() {
                     type="number"
                     value={samples}
                     onChange={(e) => setSamples(e.target.value)}
+                    disabled={isRendering}
                     min="1" max="1024"
                     style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", boxSizing: "border-box" }}
                   />
@@ -219,6 +333,7 @@ export default function App() {
                     type="number"
                     value={startFrame}
                     onChange={(e) => setStartFrame(e.target.value)}
+                    disabled={isRendering}
                     min="1"
                     style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", boxSizing: "border-box" }}
                   />
@@ -232,6 +347,7 @@ export default function App() {
                     type="number"
                     value={endFrame}
                     onChange={(e) => setEndFrame(e.target.value)}
+                    disabled={isRendering}
                     min="1"
                     style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", boxSizing: "border-box" }}
                   />
@@ -244,7 +360,8 @@ export default function App() {
                   <select
                     value={outputFormat}
                     onChange={(e) => setOutputFormat(e.target.value)}
-                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", cursor: "pointer" }}
+                    disabled={isRendering}
+                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", cursor: isRendering ? "not-allowed" : "pointer" }}
                   >
                     <option value="ZIP">Image Sequence (.zip)</option>
                     <option value="MP4">Video (.mp4)</option>
@@ -285,14 +402,39 @@ export default function App() {
                 }}
               >
                 {isRendering ? (
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "1rem" }}>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "1.25rem" }}>
                     <div style={{
                       width: "40px", height: "40px",
                       border: "3px solid #E8F0FE", borderTop: "3px solid #1A73E8",
                       borderRadius: "50%", animation: "spin 1s linear infinite"
                     }} />
                     <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
-                    <p style={{ margin: 0, fontWeight: "500", color: "#1A73E8" }}>GPU Allocated</p>
+                    <p style={{ margin: 0, fontWeight: "600", color: "#1A73E8", fontSize: "1.05rem" }}>
+                      {progress && progress.startsWith("Queued:") ? "Job Queued — Waiting for GPU" : "GPU Allocated & Processing"}
+                    </p>
+                    <button
+                      onClick={handleCancelRender}
+                      style={{
+                        padding: "0.6rem 1.5rem",
+                        borderRadius: "6px",
+                        border: "1px solid #D93025",
+                        backgroundColor: "#FCE8E6",
+                        color: "#D93025",
+                        fontWeight: "600",
+                        cursor: "pointer",
+                        transition: "all 0.2s"
+                      }}
+                      onMouseOver={(e) => {
+                        e.target.style.backgroundColor = "#D93025";
+                        e.target.style.color = "#FFFFFF";
+                      }}
+                      onMouseOut={(e) => {
+                        e.target.style.backgroundColor = "#FCE8E6";
+                        e.target.style.color = "#D93025";
+                      }}
+                    >
+                      Cancel Render
+                    </button>
                   </div>
                 ) : selectedFile ? (
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "1.5rem" }}>
@@ -300,9 +442,9 @@ export default function App() {
                       <p style={{ margin: "0 0 0.25rem 0", fontWeight: "600", color: "#202124", fontSize: "1.1rem" }}>{selectedFile.name}</p>
                       <p style={{ margin: 0, fontSize: "0.85rem", color: "#5F6368" }}>{(selectedFile.size / (1024 * 1024)).toFixed(2)} MB</p>
                     </div>
-                    <div style={{ display: "flex", gap: "1rem" }}>
+                    <div style={{ display: "flex", gap: "1.5rem" }}>
                       <button
-                        onClick={(e) => { e.stopPropagation(); setSelectedFile(null); }}
+                        onClick={(e) => { e.stopPropagation(); setSelectedFile(null); setError(null); }}
                         style={{ padding: "0.6rem 1.5rem", borderRadius: "6px", border: "1px solid #DADCE0", backgroundColor: "#FFFFFF", color: "#5F6368", fontWeight: "600", cursor: "pointer", transition: "all 0.2s" }}
                         onMouseOver={(e) => e.target.style.backgroundColor = "#F8F9FA"}
                         onMouseOut={(e) => e.target.style.backgroundColor = "#FFFFFF"}
@@ -346,7 +488,7 @@ export default function App() {
 
               {error && (
                 <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#FCE8E6", color: "#D93025", borderRadius: "6px", fontSize: "0.95rem" }}>
-                  <strong>Error:</strong> {error}
+                  <strong>Notice:</strong> {error}
                 </div>
               )}
             </div>
@@ -364,7 +506,6 @@ export default function App() {
               }}>
                 <h3 style={{ margin: "0 0 1.5rem 0", color: "#202124" }}>Render Complete</h3>
 
-                {/* Dynamically render Image, Video, or ZIP placeholder */}
                 {renderResult.format === 'PNG' ? (
                   <img
                     src={renderResult.url}
