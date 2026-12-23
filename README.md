@@ -17,6 +17,17 @@ For direct development use the two-server commands below. Allow only explicit br
 - API clients send a random 32–128 character URL-safe `X-Cancel-Token` with the upload and cancellation. Send the same token as the first WebSocket text message. Production requires the token. For the command-line checks supply your individual key as the client's `RENDERVERSE_API_KEY` in a separate shell.
 - Default limits are 2 CPUs, 4096 MiB host memory, 256 processes and 1800 seconds per container. Configure `WORKER_CPUS`, `WORKER_MEMORY_MB`, `JOB_TIMEOUT_SECONDS`, `MAX_OUTPUT_MB`, `MAX_UPLOAD_MB` and `MAX_EXTRACTED_MB`. Output size checks happen after generation. Provision disk quotas separately.
 
+### Check a scene and choose a camera
+
+1. Upload a trusted scene or ZIP. Click **Check scene** to inspect the project inside the Blender container with auto-execution disabled. The report shows the saved engine, camera, dimensions, animation indicators, frame range, base vertex count and potential dependency issues. Inspection and rendering are separate uploads.
+2. Choose **Use scene frames** to copy the saved range, or enter a shorter range. Set the output to MP4 for video. A single frame returns PNG.
+3. Keep **Use scene camera** for existing shots. **Auto Camera** creates a fixed camera in memory. **360° Turntable** orbits once over two or more frames while the original animation plays. A 16-frame loop at 24 fps lasts about 0.67 seconds. To direct the shot yourself, save a camera in Blender and choose **Change File**.
+4. Both generated cameras prioritize rigged meshes, then fall back to visible geometry. Framing samples the first, middle and last frames. Check fast motion and complex scenes for clipping. Lighting stays as authored.
+
+Inspection is advisory. The raw RGBA estimate covers one uncompressed 8-bit frame. Render memory depends on textures, subdivisions, simulations and the engine. Some missing dependencies, modifiers and add-ons can only be diagnosed during a real render.
+
+API clients can submit the same multipart request to `POST /render` with `inspect_only=true` to receive JSON. For rendering set `camera_mode` to `scene` (default), `auto` or `turntable`. The compatibility checker accepts `--camera auto` for scenes without cameras.
+
 ### Blender compatibility
 
 Use a packed .blend or a ZIP with relative linked paths. For several scenes specify the exact ZIP path, for example `shots/main.blend`. Use stored or deflated ZIP entries. Test missing textures visually. Blender can finish with placeholder materials. Projects requiring auto-run scripts, unavailable add-ons, absolute paths, external caches or newer Blender versions may fail or render differently. Eevee requires suitable headless graphics support. Output is PNG, PNG sequence ZIP or H.264 MP4 at 24 fps.

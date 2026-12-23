@@ -81,9 +81,16 @@ async def run_container(command, cancelled, report):
         *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
 
+    scene_error = None
+
     async def collect():
+        nonlocal scene_error
         async for line in proc.stdout:
             message = line.decode(errors="replace").strip()
+            if "RV_NO_CAMERA" in message or "Cannot render, no camera" in message:
+                scene_error = "No active camera. Choose Auto Camera or 360° Turntable, or upload a corrected scene."
+            elif "RV_NO_GEOMETRY" in message:
+                scene_error = "No visible geometry to frame. Set a camera in Blender and re-upload."
             if any(tag in message for tag in ("Rendered", "Fra:", "Saved:", "DEVICE_LOG")):
                 await report(message[:512])
         return await proc.wait()
@@ -95,6 +102,8 @@ async def run_container(command, cancelled, report):
         if cancelled.is_set():
             raise HTTPException(499, "Job cancelled.")
         if logs.result():
+            if scene_error:
+                raise HTTPException(422, scene_error)
             raise HTTPException(502, "Worker failed. Check Docker, the image, GPU support and scene compatibility.")
     finally:
         stop.cancel()

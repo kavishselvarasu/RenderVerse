@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import tempfile
@@ -261,6 +262,8 @@ async def render_blend(
     client_id: str = Form(...),
     engine: str = Form("CYCLES"),
     scene_path: str = Form(""),
+    inspect_only: bool = Form(False),
+    camera_mode: str = Form("scene"),
     samples: int = Form(64),
     start_frame: int = Form(1),
     end_frame: int = Form(1),
@@ -296,6 +299,10 @@ async def render_blend(
     if file_ext not in {".blend", ".zip"}:
         return JSONResponse(status_code=400, content={"error": "Only .blend and .zip files are allowed."})
 
+    if camera_mode not in {"scene", "auto", "turntable"}:
+        raise HTTPException(400, "Invalid camera mode.")
+    if not inspect_only and camera_mode == "turntable" and start_frame == end_frame:
+        raise HTTPException(400, "Select at least two frames for a turntable.")
     if client_id in jobs:
         raise HTTPException(409, "Job ID already active.")
     if x_cancel_token is not None and not TOKEN.fullmatch(x_cancel_token):
@@ -354,6 +361,10 @@ async def render_blend(
             if not f.read(8).startswith((b"BLENDER", b"\x1f\x8b", b"\x28\xb5\x2f\xfd")):
                 raise HTTPException(400, "Expected a Blender scene or compressed .blend file.")
         scene_path = "/input/" + scene.relative_to(source).as_posix()
+        shutil.copyfile(Path(__file__).with_name("scene_tools.py"), source / "scene_tools.py")
+        (source / "settings.json").write_text(json.dumps({
+            "camera": camera_mode, "start": start_frame, "end": end_frame, "inspect": inspect_only,
+        }), encoding="utf-8")
         gpu_script = (
             "import bpy\n"
             "prefs = bpy.context.preferences.addons['cycles'].preferences\n"
@@ -384,10 +395,27 @@ async def render_blend(
                 raise HTTPException(499, "Job cancelled while queued.")
             record.status = "Rendering"
             db.commit()
+            command = worker.sandbox("renderverse_" + root.name, source, frames)
+            if not inspect_only:
+                command.extend(["--gpus", "all"])
+            command.extend([
+                "renderverse-node:5.2", "blender", "-b", "-Y", scene_path,
+                "--python-exit-code", "1", "-P", "/input/scene_tools.py",
+            ])
+            if inspect_only:
+                await report("Inspecting scene...")
+                await asyncio.wait_for(worker.run_container(command, job.cancelled, report), min(90, worker.TIMEOUT))
+                metadata = frames / "scene.json"
+                if worker.check_file(metadata, b"{") > 65536:
+                    raise HTTPException(502, "Unexpected scene report.")
+                result = json.loads(metadata.read_text(encoding="utf-8"))
+                record.status = "Inspected"
+                db.commit()
+                return result
+
             await report(f"GPU Acquired! Rendering frames {start_frame} to {end_frame}...")
-            command = worker.sandbox("renderverse_" + root.name, source, frames) + [
-                "--gpus", "all", "renderverse-node:5.2", "blender", "-b", "-Y",
-                scene_path, "--python-exit-code", "1", "-P", "/input/enable_gpu.py",
+            command += [
+                "-P", "/input/enable_gpu.py",
                 "-E", engine, "-F", "PNG", "-o", "/output/frame_####",
                 "-s", str(start_frame), "-e", str(end_frame), "-a"
             ]
@@ -445,7 +473,7 @@ async def render_blend(
         if root and not delivered:
             shutil.rmtree(root, ignore_errors=True)
         try:
-            if not delivered and db.is_active:
+            if not delivered and db.is_active and record.status != "Inspected":
                 record.status = "Cancelled" if job.cancelled.is_set() else "Failed"
                 db.commit()
         finally:

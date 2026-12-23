@@ -19,6 +19,10 @@ export default function App() {
 
   const [selectedFile, setSelectedFile] = useState(null);
 
+  const [cameraMode, setCameraMode] = useState("scene");
+  const [sceneInfo, setSceneInfo] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const needsCamera = sceneInfo && !sceneInfo.camera && cameraMode === "scene";
   const [scenePath, setScenePath] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [saved, setSaved] = useState([]);
@@ -29,6 +33,7 @@ export default function App() {
   const [samples, setSamples] = useState(64);
   const [startFrame, setStartFrame] = useState(1);
   const [endFrame, setEndFrame] = useState(1);
+  const invalidOrbit = cameraMode === "turntable" && Number(endFrame) <= Number(startFrame);
   const [outputFormat, setOutputFormat] = useState("ZIP");
 
   // History State
@@ -115,7 +120,7 @@ export default function App() {
   };
 
   const validateAndSetFile = (file) => {
-    if (!file) return;
+    if (!file || isRendering) return;
     const lowerName = file.name.toLowerCase();
     if (!lowerName.endsWith('.blend') && !lowerName.endsWith('.zip')) {
       setError("Invalid file type. Please upload a .blend or .zip file.");
@@ -126,6 +131,8 @@ export default function App() {
       setError("File exceeds the 500 MB maximum size limit.");
       return;
     }
+    setSceneInfo(null);
+    setCameraMode("scene");
     setScenePath("");
     setSelectedFile(file);
   };
@@ -168,11 +175,12 @@ export default function App() {
 
   };
 
-  const sendToProviderNode = async (file) => {
+  const sendToProviderNode = async (file, inspect = false) => {
     if (!window.crypto?.getRandomValues) {
       setError("Open RenderVerse in a browser with secure randomness.");
       return;
     }
+    setChecking(inspect);
     setIsRendering(true);
     setProgress("Connecting to GPU node...");
     setError(null);
@@ -210,12 +218,14 @@ export default function App() {
 
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("camera_mode", cameraMode);
+      formData.append("inspect_only", String(inspect));
       if (scenePath) formData.append("scene_path", scenePath);
       formData.append("client_id", clientId);
       formData.append("engine", engine);
       formData.append("samples", Math.min(Math.max(Number(samples) || 64, 1), 1024));
-      formData.append("start_frame", Math.max(Number(startFrame) || 1, 1));
-      formData.append("end_frame", Math.max(Number(endFrame) || 1, 1));
+      formData.append("start_frame", inspect ? 1 : Math.max(Number(startFrame) || 1, 1));
+      formData.append("end_frame", inspect ? 1 : Math.max(Number(endFrame) || 1, 1));
       formData.append("output_format", outputFormat);
 
       const headers = {
@@ -234,6 +244,11 @@ export default function App() {
       const contentType = response.headers.get("content-type") || "";
 
       if (contentType.includes("application/json")) {
+        if (inspect && response.ok) {
+          setSceneInfo(await response.json());
+          setProgress("Scene checked. Review the camera and frame range.");
+          return;
+        }
         const errorData = await response.json();
         const msg =
           (typeof errorData.detail === "string" ? errorData.detail : null) ||
@@ -286,8 +301,10 @@ export default function App() {
       setSelectedFile(null);
 
     } catch (err) {
+      setProgress("");
       setError(err.message || "Failed to communicate with provider node.");
     } finally {
+      setChecking(false);
       setIsRendering(false);
       currentClientIdRef.current = null;
       currentCancelTokenRef.current = null;
@@ -455,7 +472,7 @@ export default function App() {
                     }} />
                     <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
                     <p style={{ margin: 0, fontWeight: "600", color: "#1A73E8", fontSize: "1.05rem" }}>
-                      {progress && progress.startsWith("Queued:") ? "Job Queued — Waiting for GPU" : "GPU Allocated & Processing"}
+                      {checking ? "Checking scene…" : progress && progress.startsWith("Queued:") ? "Job Queued — Waiting for GPU" : "GPU Allocated & Processing"}
                     </p>
                     <button
                       onClick={handleCancelRender}
@@ -478,7 +495,7 @@ export default function App() {
                         e.target.style.color = "#D93025";
                       }}
                     >
-                      Cancel Render
+                      {checking ? "Cancel Check" : "Cancel Render"}
                     </button>
                   </div>
                 ) : selectedFile ? (
@@ -490,11 +507,42 @@ export default function App() {
                           Main scene path (required for multiple scenes)
                           <input style={{ display: "block", width: "100%", padding: "0.5rem" }}
                             value={scenePath} placeholder="project/main.blend"
-                            onChange={e => setScenePath(e.target.value)} />
+                            onChange={e => { setScenePath(e.target.value); setSceneInfo(null); }} />
                         </label>
                       )}
                       <p style={{ margin: 0, fontSize: "0.85rem", color: "#5F6368" }}>{(selectedFile.size / (1024 * 1024)).toFixed(2)} MB</p>
                     </div>
+                    <section style={{ textAlign: "left", width: "100%", maxWidth: 440, cursor: "default" }}>
+                      <button type="button" onClick={() => sendToProviderNode(selectedFile, true)}
+                        style={{ color: "#1557B0", background: "white", border: "1px solid #aac7ef", borderRadius: 8, padding: "0.6rem 1rem", cursor: "pointer" }}>
+                        Check scene
+                      </button>
+                      {sceneInfo && (
+                        <div role="status" style={{ margin: "1rem 0", lineHeight: 1.6, fontSize: "0.92rem", overflowWrap: "anywhere" }}>
+                          <strong>Blender {sceneInfo.version} · {sceneInfo.width} × {sceneInfo.height}</strong>
+                          <div>Camera: {sceneInfo.camera || "Missing"} · Saved engine: {sceneInfo.engine}</div>
+                          <div>{sceneInfo.animation ? "Animation data found" : "No animation data detected"} · Frames {sceneInfo.first}–{sceneInfo.last}</div>
+                          <div>{sceneInfo.vertices.toLocaleString()} base vertices · {sceneInfo.missing} unresolved assets</div>
+                          <div>Raw RGBA frame: {(sceneInfo.width * sceneInfo.height * 4 / 1048576).toFixed(1)} MiB before compression</div>
+                          {sceneInfo.warnings.map(warning => <p key={warning} style={{ color: "#894500" }}>{warning}</p>)}
+                          {sceneInfo.first >= 1 && sceneInfo.last - sceneInfo.first < 1000 &&
+                            <button type="button" onClick={() => { setStartFrame(sceneInfo.first); setEndFrame(sceneInfo.last); }}>Use scene frames</button>}
+                          {(Number(startFrame) < sceneInfo.first || Number(endFrame) > sceneInfo.last) &&
+                            <p>Selected frames extend outside the saved range.</p>}
+                        </div>
+                      )}
+                      <label style={{ display: "block", marginTop: 14 }}>Camera
+                        <select value={cameraMode} onChange={e => setCameraMode(e.target.value)}
+                          style={{ display: "block", width: "100%", marginTop: 6, padding: 10, background: "white", border: "1px solid #dadce0", borderRadius: 8 }}>
+                          <option value="scene">Use scene camera</option>
+                          <option value="auto">Auto Camera</option>
+                          <option value="turntable">360° Turntable</option>
+                        </select>
+                      </label>
+                      {needsCamera && <p role="alert">Choose Auto Camera or 360° Turntable, or add a camera in Blender and use Change File.</p>}
+                      {invalidOrbit && <p role="alert">Set the end frame higher than the start frame for an orbit.</p>}
+                      {cameraMode !== "scene" && <p>Frames the rigged subject when available, otherwise the visible geometry. Your file stays intact.</p>}
+                    </section>
                     <div style={{ display: "flex", gap: "1.5rem" }}>
                       <button
                         onClick={(e) => { e.stopPropagation(); setSelectedFile(null); setError(null); }}
@@ -505,6 +553,7 @@ export default function App() {
                         Change File
                       </button>
                       <button
+                        disabled={Boolean(needsCamera || invalidOrbit)}
                         onClick={(e) => { e.stopPropagation(); handleStartRender(); }}
                         style={{ padding: "0.6rem 1.5rem", borderRadius: "6px", border: "none", backgroundColor: "#1A73E8", color: "#FFFFFF", fontWeight: "600", cursor: "pointer", boxShadow: "0 1px 2px rgba(0,0,0,0.1)", transition: "all 0.2s" }}
                         onMouseOver={(e) => e.target.style.backgroundColor = "#1557B0"}

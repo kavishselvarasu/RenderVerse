@@ -138,3 +138,29 @@ def test_cancel_queued_job_preserves_active_lock(monkeypatch):
         lock.release()
 
     asyncio.run(run())
+
+
+def test_scene_check_skips_gpu_and_cleans_up(client, monkeypatch):
+    import json
+    from pathlib import Path
+
+    async def inspect(command, cancelled, report):
+        assert "-Y" in command and "--gpus" not in command and "-a" not in command
+        assert command[-1] == "/input/scene_tools.py"
+        source = Path(command[command.index("-v") + 1].removesuffix(":/input:ro"))
+        assert (source / "scene_tools.py").is_file()
+        assert json.loads((source / "settings.json").read_text())["inspect"]
+        out = Path(command[command.index("-v") + 3].removesuffix(":/output:rw"))
+        (out / "scene.json").write_text('{"camera":"","first":1,"last":16}')
+
+    monkeypatch.setattr(worker, "run_container", inspect)
+    response = submit(client, {"inspect_only": "true"})
+    assert response.status_code == 200
+    assert response.json()["camera"] == ""
+    assert not list(Path("jobs").iterdir())
+    assert not main.gpu_lock.locked()
+
+
+def test_camera_inputs(client):
+    assert submit(client, {"camera_mode": "invalid"}).status_code == 400
+    assert submit(client, {"camera_mode": "turntable", "end_frame": 1}).status_code == 400

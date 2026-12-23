@@ -14,7 +14,7 @@ def check(client, args, start, end, fmt):
     destination = args.output / f"{args.project.stem}-{start}-{end}.{fmt.lower()}"
     fields = {
         "client_id": secrets.token_hex(16), "scene_path": args.scene,
-        "engine": args.engine, "samples": 8, "start_frame": start, "end_frame": end,
+        "camera_mode": args.camera, "engine": args.engine, "samples": 8, "start_frame": start, "end_frame": end,
         "output_format": "MP4" if fmt == "MP4" else "ZIP",
     }
     before = monotonic()
@@ -58,6 +58,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--scene", default="", help="Exact relative .blend path for ZIP projects")
     parser.add_argument("--engine", choices=["CYCLES", "BLENDER_EEVEE"], default="CYCLES")
+    parser.add_argument("--camera", choices=["scene", "auto"], default="scene")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--ffprobe", action="store_true", help="Count decoded MP4 frames with ffprobe")
     args = parser.parse_args()
