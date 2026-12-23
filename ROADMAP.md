@@ -6,7 +6,7 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 | --- | --- | --- | --- |
 | 1. Establish a repeatable Blender rendering baseline | Merged · d08a787 | Download a readable frame, observe live logs, cancel an active job, and verify that the next job completes on the GPU worker. | [PR #1](https://github.com/kavishselvarasu/RenderVerse/pull/1) |
 | 2. Run external jobs safely | Private pilot in review | Demonstrate owner-only job access, bounded uploads and extraction, isolated workers, resource and time limits, and artifact retrieval and expiry across restarts. | [Draft PR #2](https://github.com/kavishselvarasu/RenderVerse/pull/2) |
-| 3. Train on one node | In progress | Complete a trusted PyTorch training run, stream epoch metrics and VRAM readings, and reload the downloaded model for a repeatable prediction. | Pending |
+| 3. Train on one node | In progress | Complete a trusted PyTorch training run, stream epoch metrics and VRAM readings, and reload the downloaded model for a repeatable prediction. | [Draft PR #3](https://github.com/kavishselvarasu/RenderVerse/pull/3) |
 | 4. Schedule across nodes | Planned | Register two workers, route by available resources, detect a lost heartbeat, and retry with a single published result. | Pending |
 | 5. Pilot shared GPU access | Planned | Have a provider offer capacity and a requester complete a job. Enforce a quota and reconcile recorded usage against worker logs. | Pending |
 
