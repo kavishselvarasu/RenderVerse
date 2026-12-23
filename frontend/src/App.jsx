@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 
 // Generate cryptographically strong random tokens instead of Math.random()
 function generateSecureId(length = 16) {

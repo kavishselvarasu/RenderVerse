@@ -1,0 +1,36 @@
+# RenderVerse roadmap · SEC24ITS0679
+
+Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from the latest approved baseline. Mark a phase complete only when the PR records evidence for its acceptance checks.
+
+| Phase and goal | Status | Acceptance checks | Pull request |
+| --- | --- | --- | --- |
+| 1. Establish a repeatable Blender rendering baseline | In progress · NVIDIA run pending | Download a readable frame, observe live logs, cancel an active job, and verify that the next job completes on the GPU worker. | [Phase 1 review](https://github.com/kavishselvarasu/RenderVerse/pulls?q=is%3Apr+head%3Aphase-1%2Fcloseout) |
+| 2. Run external jobs safely | Planned | Demonstrate owner-only job access, bounded uploads and extraction, isolated workers, resource and time limits, and artifact retrieval and expiry across restarts. | Pending |
+| 3. Train on one node | Planned | Complete a trusted PyTorch training run, stream epoch metrics and VRAM readings, and reload the downloaded model for a repeatable prediction. | Pending |
+| 4. Schedule across nodes | Planned | Register two workers, route by available resources, detect a lost heartbeat, and retry with a single published result. | Pending |
+| 5. Pilot shared GPU access | Planned | Have a provider offer capacity and a requester complete a job. Enforce a quota and reconcile recorded usage against worker logs. | Pending |
+
+## Phase 1 evidence
+
+| Check | Result on the phase branch |
+| --- | --- |
+| Cloud API | Four pytest cases passed. Empty render request returned 422. Live WebSocket messages reached the browser. |
+| Cloud frontend | Vite build and ESLint passed. Chromium submitted `test_scene.blend`, displayed progress and History (1), and decoded the PNG download as 288 × 162. |
+| Cloud CPU experiment | Blender Python 5.2.6 rendered at 15% resolution through a temporary local test adapter in place of Docker. The first active request returned 499 after cancellation. The next queued request acquired the lock and returned a PNG. |
+| NVIDIA worker | Pending. Verify GPU activity, Docker removal, full-resolution output, and queue handoff below. |
+
+The temporary CPU adapter was limited to the tracked scene. The repository's normal render path requires Docker and NVIDIA. The development check's `--allow-cpu` option only relaxes the device-log check.
+
+## Repeat the checks
+
+From `backend` with the Python environment activated, install test dependencies with `python -m pip install pytest httpx websockets` and run `python -m pytest -q`. From `frontend`, run `npm ci`, `npm run build`, then `npm run lint`.
+
+For the worker run, use an idle Windows/WSL2 machine with NVIDIA Docker support. Use this branch and the same Docker context as the API. The check submits two real render jobs and cancels the first.
+
+1. Record `git rev-parse HEAD`, `nvidia-smi` and `docker image inspect renderverse-node:5.2 --format "{{.Id}}"`. Verify the image with `docker run --rm --gpus all renderverse-node:5.2 blender --version`.
+2. In `backend`, activate the environment and run `python -m uvicorn main:app --host 127.0.0.1 --port 8000` with one worker. Monitor GPU activity with `nvidia-smi -l 1`.
+3. In another activated terminal in `backend`, run `python tests/check_render_worker.py`. If API authentication is enabled, supply the same `RENDERVERSE_API_KEY` through the environment. The check waits for CUDA detection, queues a second job, cancels the first, checks HTTP 499, and validates the second PNG response. Use `docker ps` to confirm both named containers are gone.
+4. In `frontend`, run `npm run dev`. Open the local UI, upload `test_scene.blend`, choose Cycles, 8 samples, frames 1–1. Verify live logs, open the downloaded image, and record its dimensions. Repeat with frames 1–10 and click Cancel Render during rendering. Confirm the container exits and the database records Cancelled.
+5. Attach the results to the PR. Record failed runs as well as successes, including the two job IDs, GPU model, driver, Blender version, peak observed VRAM, and time from cancellation request to observed handoff. CUDA discovery alone does not prove GPU utilization.
+
+For a paper, separate cold starts from warm runs. Keep scene, resolution, samples and hardware fixed across repeated trials. Report the trial count, failures, median and spread. The client observes handoff after the cancellation response and the queued job's acquisition message. This timing includes HTTP and WebSocket delays.
