@@ -4,7 +4,7 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 
 | Phase and goal | Status | Acceptance checks | Pull request |
 | --- | --- | --- | --- |
-| 1. Establish a repeatable Blender rendering baseline | In progress · NVIDIA run pending | Download a readable frame, observe live logs, cancel an active job, and verify that the next job completes on the GPU worker. | [Draft PR #1](https://github.com/kavishselvarasu/RenderVerse/pull/1) |
+| 1. Establish a repeatable Blender rendering baseline | Worker check passed · manual checks pending | Download a readable frame, observe live logs, cancel an active job, and verify that the next job completes on the GPU worker. | [Draft PR #1](https://github.com/kavishselvarasu/RenderVerse/pull/1) |
 | 2. Run external jobs safely | Planned | Demonstrate owner-only job access, bounded uploads and extraction, isolated workers, resource and time limits, and artifact retrieval and expiry across restarts. | Pending |
 | 3. Train on one node | Planned | Complete a trusted PyTorch training run, stream epoch metrics and VRAM readings, and reload the downloaded model for a repeatable prediction. | Pending |
 | 4. Schedule across nodes | Planned | Register two workers, route by available resources, detect a lost heartbeat, and retry with a single published result. | Pending |
@@ -17,9 +17,12 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 | Cloud API | Four pytest cases passed. Empty render request returned 422. Live WebSocket messages reached the browser. |
 | Cloud frontend | Vite build and ESLint passed. Chromium submitted `test_scene.blend`, displayed progress and History (1), and decoded the PNG download as 288 × 162. |
 | Cloud CPU experiment | Blender Python 5.2.6 rendered at 15% resolution through a temporary local test adapter in place of Docker. The first active request returned 499 after cancellation. The next queued request acquired the lock and returned a PNG. |
-| NVIDIA worker | Pending. Verify GPU activity, Docker removal, full-resolution output, and queue handoff below. |
+| NVIDIA worker | Windows worker check passed with Blender 5.2.2 LTS. Both jobs reported an NVIDIA GeForce RTX 3050 Laptop GPU via CUDA. The cancellation endpoint returned 200 and the first render returned 499. The queued render finished 8/8 samples and returned HTTP 200 with a 1,595,312-byte PNG. |
+| Remaining worker evidence | Confirm GPU utilization and peak VRAM, container removal, full-resolution image dimensions and cancellation from the browser. |
 
 The temporary CPU adapter was limited to the tracked scene. The repository's normal render path requires Docker and NVIDIA. The development check's `--allow-cpu` option only relaxes the device-log check.
+
+The initial Windows run failed before device detection because Docker Desktop was offline. After startup, the client measured **0.298 s** from cancellation request to observed queue handoff. Blender reported **14.50 s** for the second job’s single frame including **0.51 s** saving. These are single observations. OptiX and HIP initialization warnings appeared alongside successful CUDA discovery.
 
 ## Repeat the checks
 
