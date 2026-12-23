@@ -6,6 +6,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from fastapi import HTTPException
 import worker
+import telemetry
 import artifacts
 import sqlite3
 from contextlib import asynccontextmanager
@@ -390,7 +391,7 @@ async def render_blend(
             "bpy.context.scene.cycles.device = 'GPU'\n"
         )
 
-        (source / "enable_gpu.py").write_text(gpu_script, encoding="utf-8")
+        (source / "enable_gpu.py").write_text(gpu_script + telemetry.FRAME_HOOKS, encoding="utf-8")
         await report("Queued: Waiting for GPU availability...")
         await wait_for_slot(job)
         try:
@@ -422,15 +423,23 @@ async def render_blend(
                 "-E", engine, "-F", "PNG", "-o", "/output/frame_####",
                 "-s", str(start_frame), "-e", str(end_frame), "-a"
             ]
-            await asyncio.wait_for(worker.run_container(command, job.cancelled, report), worker.TIMEOUT)
+            monitor = telemetry.RenderMonitor(start_frame, end_frame, report)
+            await monitor.update()
+            polling = asyncio.create_task(monitor.poll())
+            try:
+                await asyncio.wait_for(worker.run_container(command, job.cancelled, monitor.log), worker.TIMEOUT)
+            finally:
+                polling.cancel()
+                await asyncio.gather(polling, return_exceptions=True)
             images = [frames / f"frame_{i:04d}.png" for i in range(start_frame, end_frame + 1)]
             size = sum(worker.check_file(image, b"\x89PNG\r\n\x1a\n") for image in images)
             if size > worker.MAX_OUTPUT:
                 raise HTTPException(413, "Rendered frames exceed the output limit.")
             if len(images) == 1:
+                await monitor.finish("Preparing download...")
                 result = images[0]
             elif output_format == "MP4":
-                await report("Encoding video...")
+                await monitor.finish("Encoding video...")
                 video = root / "video"
                 video.mkdir()
                 result = video / "result.mp4"
@@ -443,7 +452,7 @@ async def render_blend(
                 await asyncio.wait_for(worker.run_container(command, job.cancelled, report), worker.TIMEOUT)
                 worker.check_file(result, b"ftyp", 4)
             else:
-                await report("Packaging frames...")
+                await monitor.finish("Packaging frames...")
                 result = root / "result.zip"
                 await asyncio.to_thread(worker.package_frames, images, result)
             if job.cancelled.is_set():

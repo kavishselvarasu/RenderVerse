@@ -8,11 +8,29 @@ Use trusted scenes on a dedicated machine. After the prerequisites and installat
 
 For direct development use the two-server commands below. Allow only explicit browser origins with `ALLOWED_ORIGINS` (comma separated). The defaults allow the local Vite UI and the loopback launcher. Keep one Uvicorn process.
 
+### Live render monitoring
+
+During Blender rendering, the job WebSocket reports the current frame and completed writes. The percentage counts saved frames. Sample updates apply to one frame and can restart at 1. After the first frame, estimated time remaining uses up to five recent frame durations. Complex frames can take longer. Queueing, encoding, packaging and transfer are separate. Output checks still run after 100% of frames are written.
+
+Run `nvidia-smi` in the same shell as the backend to check driver access. The worker queries all visible NVIDIA devices about every two seconds during rendering. These are device-wide readings, including other apps. A dash means an unsupported sensor. Monitoring does not impose temperature or memory limits. Live readings are not stored.
+
 ### Keys and retention
+
+For a single local user in PowerShell, generate a key once, keep it in a password manager, then set it before starting the worker. Reuse the same key on restart.
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:RENDERVERSE_USER_KEYS = Read-Host "Paste your saved worker key" -MaskInput
+python launch.py
+```
+
+`-MaskInput` requires PowerShell 7.1+. In Windows PowerShell 5.1 use `$env:RENDERVERSE_USER_KEYS = (Get-Credential -UserName worker -Message "Enter the key as the password").GetNetworkCredential().Password` instead. Never share the key or commit it.
+
+With the launcher, retained results and their index are in `backend/artifacts/`. Temporary job files in `backend/jobs/` are normally removed after delivery. The separate `backend/renderverse.db` stores job metadata including filenames and status beyond result expiry. Browser downloads remain wherever you save them.
 
 - Local development allows trusted loopback requests by default. Set `ENV=production` to require configured credentials. This switch alone does not make the service public-ready.
 - For a managed pilot set `RENDERVERSE_USER_KEYS` to comma-separated, distinct random keys, one per person. Generate each privately with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Supply values through the worker environment. Individual keys take precedence over the optional shared `RENDERVERSE_API_KEY`.
-- Enter the individual key under **Private worker access**. After a refresh re-enter the same key and select **History → Load saved renders from worker**. Key rotation changes ownership lookup. Shared-key and guest sessions get immediate downloads only. Avoid entering keys over plain HTTP outside loopback.
+- Enter the individual key under **Private worker access**. After a refresh re-enter the same key and select **History → Load saved renders**. Key rotation changes ownership lookup. Shared-key and guest sessions get immediate downloads only. Avoid entering keys over plain HTTP outside loopback.
 - `GET /results` lists up to 100 unexpired results and `GET /results/{id}` downloads one. Send the individual key in `X-API-Key`. Default retention is 24 hours with a 4096 MiB shared store. Configure `ARTIFACT_TTL_HOURS` and `ARTIFACT_STORE_MB`. A response header of `X-Artifact-Saved: false` means keep the immediate download.
 - API clients send a random 32–128 character URL-safe `X-Cancel-Token` with the upload and cancellation. Send the same token as the first WebSocket text message. Production requires the token. For the command-line checks supply your individual key as the client's `RENDERVERSE_API_KEY` in a separate shell.
 - Default limits are 2 CPUs, 4096 MiB host memory, 256 processes and 1800 seconds per container. Configure `WORKER_CPUS`, `WORKER_MEMORY_MB`, `JOB_TIMEOUT_SECONDS`, `MAX_OUTPUT_MB`, `MAX_UPLOAD_MB` and `MAX_EXTRACTED_MB`. Output size checks happen after generation. Provision disk quotas separately.

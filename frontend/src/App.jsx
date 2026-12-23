@@ -1,3 +1,4 @@
+import RenderProgress from "./RenderProgress";
 import { Field, Help, Icon } from "./Controls";
 import { useState, useRef } from 'react';
 
@@ -16,6 +17,7 @@ export default function App() {
   const [isRendering, setIsRendering] = useState(false);
   const [renderResult, setRenderResult] = useState(null);
   const [error, setError] = useState(null);
+  const [monitor, setMonitor] = useState(null);
   const [progress, setProgress] = useState("");
 
   const [selectedFile, setSelectedFile] = useState(null);
@@ -205,6 +207,7 @@ export default function App() {
       setError("Open RenderVerse in a browser with secure randomness.");
       return;
     }
+    setMonitor(null);
     setChecking(inspect);
     setIsRendering(true);
     setProgress("Connecting to GPU node...");
@@ -227,6 +230,11 @@ export default function App() {
       ws = new WebSocket(`${wsBase}/ws/${clientId}`);
 
       ws.onmessage = (event) => {
+        if (currentClientIdRef.current !== clientId) return;
+        if (event.data.startsWith("RV_STATUS ")) {
+          setMonitor(JSON.parse(event.data.slice(10)));
+          return;
+        }
         const limit = event.data.match(/^DEVICE_LOG: Cycles sample limit (\d+)$/);
         if (limit) sampleLimit = limit[1];
         const sample = event.data.match(/\bSample\s+(\d+\s*\/\s*\d+)/i);
@@ -234,6 +242,12 @@ export default function App() {
         setProgress(event.data);
       };
 
+      ws.onclose = () => {
+        if (currentClientIdRef.current === clientId) {
+          setMonitor(null);
+          setProgress("Live updates disconnected. Waiting for the worker response…");
+        }
+      };
       ws.onerror = () => {
         console.warn("WebSocket stream warning: real-time logs may be delayed.");
       };
@@ -464,7 +478,7 @@ export default function App() {
               {cameraMode !== "scene" && <small>Generated cameras prioritize rigged models and preserve the original file.</small>}
             </section>
             <details><summary>Private worker access</summary>
-              <Field label="Worker key" tip="Optional for local use. Enter your individual key to retrieve saved renders from History. It stays in this tab.">
+              <Field label="Worker key" tip="Optional for local use. Enter your individual key to retrieve saved renders from History. The browser keeps it in memory and sends it to the worker for access.">
                 <input id="key" type="password" autoComplete="off" disabled={isRendering} value={apiKey} onChange={e => {
                   setApiKey(e.target.value);
                   setSaved([]);
@@ -474,6 +488,7 @@ export default function App() {
                   setRenderResult(null);
                 }} />
               </Field>
+              <small>Leave blank for local use. Individual keys configured by the worker owner enable saved history on that worker for 24 hours by default.</small>
             </details>
           </div>
           <aside>
@@ -484,9 +499,12 @@ export default function App() {
               {renderResult.format === "MP4" && <video controls src={renderResult.url} />}
               <a className="primary" href={renderResult.url} download={'render_verse_output.' + renderResult.format.toLowerCase()}>Download {renderResult.format}</a>
             </section>}
+            {isRendering && !checking && monitor && <RenderProgress status={monitor} />}
             <section>
+              {(!isRendering || !monitor) && <>
               <h2>{renderResult ? "Next render" : "Render summary"}</h2>
               <dl>{summary.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+              </>}
               {isRendering ? <button className="cancel" onClick={handleCancelRender}>{checking ? "Cancel check" : "Cancel render"}</button> :
                 <>
                   <p role="status">{issue || "Ready to render."}</p>

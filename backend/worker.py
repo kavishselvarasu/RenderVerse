@@ -91,7 +91,9 @@ async def run_container(command, cancelled, report):
                 scene_error = "No active camera. Choose Auto Camera or 360° Turntable, or upload a corrected scene."
             elif "RV_NO_GEOMETRY" in message:
                 scene_error = "No visible geometry to frame. Set a camera in Blender and re-upload."
-            if any(tag in message for tag in ("Rendered", "Fra:", "Saved:", "DEVICE_LOG", "Sample ")):
+            if message.startswith(("RV_START ", "RV_WRITTEN ")):
+                await report(message[:64])
+            elif not message.startswith("RV_STATUS ") and any(tag in message for tag in ("Rendered", "Fra:", "Saved:", "DEVICE_LOG", "Sample ")):
                 await report(message[:512])
         return await proc.wait()
 
