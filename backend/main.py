@@ -206,6 +206,14 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
             connections.pop(client_id)
 
 
+@app.get("/worker/access")
+def worker_access(x_api_key: str | None = Header(default=None)):
+    """Check access before a large upload. POST still enforces authorization."""
+    if not verify_api_key(x_api_key):
+        raise HTTPException(401, "Enter the configured worker key under Private worker access.")
+    return {"saved_history": bool(artifacts.KEYS)}
+
+
 @app.get("/results")
 def list_results(x_api_key: str = Header(default="")):
     user = artifacts.owner(x_api_key)

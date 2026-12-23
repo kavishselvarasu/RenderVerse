@@ -27,6 +27,8 @@ export default function App() {
   const [checking, setChecking] = useState(false);
   const needsCamera = sceneInfo && !sceneInfo.camera && cameraMode === "scene";
   const [scenePath, setScenePath] = useState("");
+  const [keyError, setKeyError] = useState("");
+  const keyRef = useRef(null);
   const [apiKey, setApiKey] = useState("");
   const [saved, setSaved] = useState([]);
   const [historyMessage, setHistoryMessage] = useState("");
@@ -216,6 +218,21 @@ export default function App() {
 
   };
 
+  function promptForKey() {
+    setActiveTab("upload");
+    setProgress("Worker access required. Your project is still selected.");
+    setKeyError(apiKey
+      ? "This worker rejected the key. Enter the key configured when the server started, then retry."
+      : "This worker requires a key. Enter the key configured when the server started, then retry.");
+    requestAnimationFrame(() => {
+      const input = keyRef.current;
+      if (!input) return;
+      input.closest("details").open = true;
+      input.focus();
+      input.scrollIntoView({ block: "center" });
+    });
+  }
+
   const sendToProviderNode = async (file, inspect = false) => {
     if (isRendering || (!inspect && issue)) return;
     if (!window.crypto?.getRandomValues) {
@@ -225,7 +242,8 @@ export default function App() {
     setMonitor(null);
     setChecking(inspect);
     setIsRendering(true);
-    setProgress("Connecting to GPU node...");
+    setKeyError("");
+    setProgress("Checking worker access…");
     setError(null);
     setRenderResult(null);
 
@@ -242,6 +260,17 @@ export default function App() {
     let lastSample = "";
 
     try {
+      const access = await fetch(httpBase + "/worker/access", {
+        headers: apiKey ? { "X-API-Key": apiKey } : {},
+        cache: "no-store",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (access.status === 401) {
+        promptForKey();
+        return;
+      }
+      if (!access.ok) throw new Error("Could not check worker access. Check the server and retry.");
+      setProgress("Connecting to GPU node...");
       ws = new WebSocket(`${wsBase}/ws/${clientId}`);
 
       ws.onmessage = (event) => {
@@ -303,6 +332,10 @@ export default function App() {
         body: formData,
       });
 
+      if (response.status === 401) {
+        promptForKey();
+        return;
+      }
       const contentType = response.headers.get("content-type") || "";
 
       if (contentType.includes("application/json")) {
@@ -493,9 +526,10 @@ export default function App() {
               {cameraMode !== "scene" && <small>Generated cameras prioritize rigged models and preserve the original file.</small>}
             </section>
             <details><summary>Private worker access</summary>
-              <Field label="Worker key" tip="Optional for local use. Enter your individual key to retrieve saved renders from History. The browser keeps it in memory and sends it to the worker for access.">
-                <input id="key" type="password" autoComplete="off" disabled={isRendering} value={apiKey} onChange={e => {
-                  setApiKey(e.target.value);
+              <Field label="Worker key" tip="Required whenever the worker has keys configured. Enter your individual key to retrieve saved renders from History. The browser keeps it in memory and sends it to the worker for access.">
+                <input ref={keyRef} id="key" aria-invalid={!!keyError} aria-describedby={keyError ? "key-error" : undefined} type="password" autoComplete="off" disabled={isRendering} value={apiKey} onChange={e => {
+                  setKeyError("");
+                  setApiKey(e.target.value.trim());
                   setSaved([]);
                   setHistoryMessage("");
                   history.forEach(item => URL.revokeObjectURL(item.url));
@@ -503,7 +537,8 @@ export default function App() {
                   setRenderResult(null);
                 }} />
               </Field>
-              <small>Leave blank for local use. Individual keys configured by the worker owner enable saved history on that worker for 24 hours by default.</small>
+              {keyError && <p className="error" role="alert" id="key-error">{keyError}</p>}
+              <small>Leave blank only if the worker has no keys configured. Reloading clears this field. Individual keys enable saved history.</small>
             </details>
           </div>
           <aside>

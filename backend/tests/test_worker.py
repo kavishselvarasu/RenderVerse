@@ -212,3 +212,20 @@ def test_thermal_stop_releases_slot(client, monkeypatch):
     response = submit(client)
     assert response.status_code == 503 and "Let it cool" in response.text
     assert not main.gpu_lock.locked() and not main.jobs
+
+
+def test_access_before_upload(client, monkeypatch):
+    monkeypatch.setattr(main.artifacts, "KEYS", [])
+    monkeypatch.setattr(main, "API_ACCESS_TOKEN", "")
+    assert client.get("/worker/access").json() == {"saved_history": False}
+    shared = {"X-API-Key": "shared"}
+    monkeypatch.setattr(main, "API_ACCESS_TOKEN", "shared")
+    assert client.get("/worker/access").status_code == 401
+    assert client.get("/worker/access", headers=shared).json() == {"saved_history": False}
+    monkeypatch.setattr(main.artifacts, "KEYS", ["x" * 32])
+    for headers in ({}, shared, {"X-API-Key": "incorrect"}):
+        assert client.get("/worker/access", headers=headers).status_code == 401
+    response = client.get("/worker/access", headers={"X-API-Key": "x" * 32})
+    assert response.json() == {"saved_history": True}
+    assert "no-store" in response.headers["cache-control"]
+    assert submit(client).status_code == 401

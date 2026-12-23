@@ -29,6 +29,8 @@ Both checks cover all GPUs reported by nvidia-smi. Use a dedicated worker. Keep 
 
 ### Keys and retention
 
+A 401 on a scene check or render means the worker requires a valid key, even on localhost. Expand **Private worker access** and enter one configured key after every page reload. The client checks access before uploading and keeps your file selected if the key is rejected. Never paste an entire list of keys.
+
 For a single local user in PowerShell, generate a key once, keep it in a password manager, then set it before starting the worker. Reuse the same key on restart.
 
 ```powershell
