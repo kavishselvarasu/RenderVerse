@@ -6,7 +6,7 @@ Render Verse is a decentralized GPU computing node designed to process heavy wor
 
 *   **Decentralized Rendering:** Upload `.blend` files or zipped project folders containing textures.
 *   **Dynamic Workload Routing:** FastAPI backend automatically handles queueing and GPU locking.
-*   **Isolated Environments:** Executes tasks inside secure Docker containers (`nytimes/blender` and `linuxserver/ffmpeg`).
+*   **Isolated Environments:** Executes tasks inside secure Docker containers (`renderverse-node:5.2` and `linuxserver/ffmpeg`).
 *   **Flexible Outputs:** Receive rendered results as single images (`.png`), video sequences (`.mp4`), or raw frame archives (`.zip`).
 *   **Live Terminal:** Real-time WebSocket updates of the render/training progress directly in the browser.
 
@@ -16,8 +16,8 @@ Render Verse is a decentralized GPU computing node designed to process heavy wor
 
 Before you begin, ensure you have the following installed on your system:
 
-*   **Python 3.8+**
-*   **Node.js (v16+)**
+*   **Python 3.10+**
+*   **Node.js (v22.12+ recommended)**
 *   **Docker Desktop** (Make sure WSL2 integration is enabled if you are on Windows).
 *   **NVIDIA GPU** with the latest drivers and CUDA Toolkit installed.
 *   **NVIDIA Container Toolkit** (Allows Docker to utilize your GPU).
@@ -71,10 +71,10 @@ source venv/bin/activate
 pip install fastapi uvicorn sqlalchemy python-multipart websockets
 ```
 
-Pull the required Docker images for rendering and video encoding:
+From the backend directory, check for the local Blender image and pull the encoder. If the Blender image is missing, build it first with `docker build -t renderverse-node:5.2 .`. See [Phase 1 checks](ROADMAP.md) for validation.
 
 ```Bash
-docker pull nytimes/blender:3.6.0-ubuntu-cb63ca52f3
+docker image inspect renderverse-node:5.2 --format "{{.Id}}"
 
 docker pull linuxserver/ffmpeg
 ```

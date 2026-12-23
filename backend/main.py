@@ -378,8 +378,8 @@ async def render_blend(
         gpu_script = (
             "import bpy\n"
             "prefs = bpy.context.preferences.addons['cycles'].preferences\n"
-            "prefs.get_devices()\n"
             "prefs.compute_device_type = 'CUDA'\n"
+            "prefs.get_devices()\n"
             "gpu_found = False\n"
             "for d in prefs.devices:\n"
             "    print(f'DEVICE_LOG: Found {d.name} (Type: {d.type})')\n"
@@ -392,7 +392,8 @@ async def render_blend(
             "    print('DEVICE_LOG: CRITICAL WARNING - No CUDA GPU detected inside container!')\n"
             f"bpy.context.scene.render.engine = '{engine}'\n"
             f"bpy.context.scene.cycles.samples = {int(samples)}\n"
-            f"bpy.context.scene.eevee.taa_render_samples = {int(samples)}\n"
+            "if hasattr(getattr(bpy.context.scene, 'eevee', None), 'taa_render_samples'):\n"
+            f"    bpy.context.scene.eevee.taa_render_samples = {int(samples)}\n"
             "bpy.context.scene.cycles.device = 'GPU'\n"
         )
 
@@ -420,7 +421,7 @@ async def render_blend(
             # 1. Mounts ONLY job_dir to /work (protects host code & database)
             # 2. --network none (prevents container from making outbound network attacks)
             # 3. --cap-drop=ALL & no-new-privileges (prevents privilege escalation)
-            # 4. -y flag passed to Blender (disables untrusted embedded .blend auto-exec scripts)
+            # 4. -Y flag passed to Blender (disables untrusted embedded .blend auto-exec scripts)
             docker_cmd = [
                 "docker", "run", "--rm",
                 "--name", container_name,
@@ -431,10 +432,10 @@ async def render_blend(
                 "--pids-limit", "256",
                 "-v", f"{job_dir}:/work",
                 "renderverse-node:5.2",
-                "blender", "-b", "-y", container_blend_path,
+                "blender", "-b", "-Y", container_blend_path,
                 "-P", "/work/enable_gpu.py",
                 "-E", engine,
-                "-o", "/work/frames/frame_####",
+                "-F", "PNG", "-o", "/work/frames/frame_####",
                 "-s", str(int(start_frame)),
                 "-e", str(int(end_frame)),
                 "-a"

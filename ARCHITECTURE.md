@@ -47,14 +47,14 @@ Render Verse is a decentralized compute network that leverages idle consumer GPU
 ## 4. Containerization Strategy
 To ensure "zero-configuration" setup and prevent dependency conflicts (e.g., CUDA 11 vs CUDA 12), all execution logic is containerized.
 
-*   **Blender Rendering:** `nytimes/blender:3.6.0-ubuntu-cb63ca52f3` (Specific tagged image to avoid runtime breakage).
+*   **Blender Rendering:** `renderverse-node:5.2` (Specific tagged image to avoid runtime breakage).
 *   **Video Encoding:** `linuxserver/ffmpeg`.
 *   **Future ML:** Dedicated images like `pytorch/pytorch:latest` with explicit version tagging will be pulled dynamically based on user selection.
 
 ## 5. Data Flow & Persistence
 
-1.  **Upload:** User uploads `.blend` or `.zip` (max 100MB) via React.
-2.  **Extraction:** Backend extracts contents to a temporary folder on the host (e.g., `/tmp/render_123`).
+1.  **Upload:** User uploads `.blend` or `.zip` (500 MiB default upload limit) via React.
+2.  **Extraction:** Backend extracts contents to a temporary folder on the host (e.g., `backend/jobs/job_<client_id>`).
 3.  **Execution:** Docker mounts this folder. The container runs the render command.
 4.  **Cleanup:** Upon completion (success or failure), the backend deletes the host folder to free disk space.
 5.  **Output:** Results are either streamed live or downloaded via HTTP Response (FastAPI `FileResponse`).
