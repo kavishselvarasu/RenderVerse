@@ -45,6 +45,8 @@ async def check(port, require_cuda):
 
 
         async with connect(f"ws://{host}/ws/{first}") as a, connect(f"ws://{host}/ws/{second}") as b:
+            await a.send(tokens[first]["X-Cancel-Token"])
+            await b.send(tokens[second]["X-Cancel-Token"])
             try:
                 tasks[first] = asyncio.create_task(render(first, 10))
                 marker = "(Type: CUDA)" if require_cuda else "DEVICE_LOG:"

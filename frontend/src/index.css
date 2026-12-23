@@ -1,111 +1,124 @@
 :root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
-
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
-
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
+  color-scheme: light;
+  font: 15px/1.5 system-ui, "Segoe UI", sans-serif;
+  color: #172640;
+  background: #f4f7fb;
+  --blue: #1855c6;
+  --line: #dce3ef;
+  --muted: #50617a;
 }
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  }
-
-  #social .button-icon {
-    filter: invert(1) brightness(2);
-  }
+* { box-sizing: border-box }
+body, h1, h2, p, dl, dd { margin: 0 }
+button, select, input, option {
+  font: inherit;
+  color-scheme: light;
+  background-color: white;
+  color: #172640;
 }
-
-body {
-  margin: 0;
+button, a, select, input[type=radio], summary { cursor: pointer }
+button, input, select, .primary {
+  padding: 10px 13px;
+  border-radius: 9px;
+  border: 1px solid #bac8dc;
 }
-
-#root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
+input, select { width: 100%; min-width: 0 }
+button, a, summary { font-weight: 600; color: var(--blue); text-decoration: none }
+button { font-size: 14px }
+button:hover:enabled, .formats label:hover { background-color: #eff5ff; border-color: #729cec }
+:focus-visible, .formats label:focus-within { outline: 3px solid #659af1; outline-offset: 3px }
+:disabled { cursor: not-allowed; opacity: 1; background: #edf1f7; color: #52617a }
+header { background: white; border-bottom: 1px solid var(--line) }
+.bar, main { width: min(1060px, 92%); margin: auto }
+.bar, nav, .brand, .caption, .actions, h2, .file { display: flex; align-items: center; gap: 9px }
+.bar { justify-content: space-between; min-height: 72px }
+.brand { font-size: 21px; letter-spacing: -.8px }
+.brand svg { width: 30px; height: 30px; color: var(--blue); fill: #ebf3ff }
+nav button { border: none; color: var(--muted) }
+nav [aria-pressed=true] { background: #eaf2ff; color: var(--blue) }
+main { padding: 30px 0 80px }
+h1 { font-size: 30px; letter-spacing: -1px; margin-bottom: 20px }
+h2 { font-size: 18px; letter-spacing: -.4px }
+.workspace { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(310px, 1fr); gap: 24px; align-items: start }
+aside { position: sticky; top: 18px; min-width: 0 }
+section, details, .terminal {
+  padding: 23px 25px;
+  background: white;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  box-shadow: 0 3px 9px #19345f06;
+  margin-bottom: 18px;
 }
-
-h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
+section > * + *, details > .field { margin-top: 16px }
+p, small, dt { color: var(--muted); font-size: 14px }
+small { display: block; font-size: 13px }
+.file, .report, .result p, .terminal p, dd, .error { overflow-wrap: anywhere }
+.file { gap: 14px; padding: 14px 0; border-top: 1px solid var(--line) }
+.file div { flex: 1; min-width: 0 }
+.file svg, .drop svg, .formats svg { color: var(--blue) }
+.drop {
+  width: 100%; min-height: 145px; background: #f7faff; border: 1.5px dashed #99b3db;
+  display: grid; justify-items: center; align-content: center; gap: 5px; color: #263957;
 }
-
-h1 {
-  font-size: 56px;
-  letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
-  }
+.drop span { color: var(--blue) }
+.drop svg { width: 30px; height: 30px; margin-bottom: 6px }
+.drop.dragging { background: #e6efff; border-color: var(--blue) }
+.formats, .fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px }
+.formats label { position: relative; cursor: pointer; padding: 15px; border: 1px solid #c5d1e1; border-radius: 11px }
+.formats label:has(:checked) { background: #edf4ff; border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue) }
+.formats input { position: absolute; top: 14px; right: 14px; width: 16px; height: 16px; accent-color: var(--blue); margin: 0 }
+.formats strong { display: block; margin: 6px 0 2px }
+.fields { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px }
+.caption { font-size: 14px; font-weight: 600; margin-bottom: 7px; gap: 6px }
+.hint { position: relative; display: inline-flex; letter-spacing: normal }
+.info { width: 21px; height: 21px; padding: 0; color: #415c83; border-radius: 50%; font: bold 14px Georgia, serif }
+[role=tooltip] { position: absolute; z-index: 5; padding: 12px 14px; font: 14px/1.5 system-ui; background: #172640; color: white; border-radius: 9px; box-shadow: 0 5px 16px #16244530 }
+.report { padding: 15px; font-size: 14px; line-height: 1.75; border-radius: 9px; background: #eff5ff }
+.report p { color: #874413 }
+.report button { margin-top: 10px }
+dl { padding: 6px 0 15px; border-bottom: 1px solid var(--line) }
+dl div { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0 }
+dd { text-align: right; font-weight: 600; font-size: 14px }
+.primary, .cancel { display: block; width: 100%; text-align: center; font-size: 15px; padding: 13px; background: var(--blue); border: none; color: white }
+.primary:disabled { background: #e1e7f1; color: #4d5e77 }
+.primary:hover:enabled, a.primary:hover { background: #103e9b }
+.cancel, .error, .cancel:hover:enabled { background: #fff0ed; color: #ab2716 }
+.error { padding: 12px; border-radius: 8px }
+.terminal { background: #172640; color: white; border: none; font-size: 14px }
+.terminal p { margin-top: 9px; color: #97f1d6; font: 13px/1.55 monospace }
+.result img, .result video { display: block; max-width: 100%; border-radius: 8px }
+@media(max-width: 800px) {
+  .workspace { display: block }
+  aside { position: static }
+  section, details, .terminal { padding: 18px }
+  main { padding-top: 18px }
 }
-h2 {
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
+@media(max-width: 520px) {
+  .bar, nav { gap: 2px }
+  .brand { font-size: 17px; gap: 5px }
+  .brand svg { width: 22px }
+  nav button { padding: 9px 5px; font-size: 13px }
+  .formats, .fields { gap: 9px }
+  .formats { grid-template-columns: 1fr }
+  .formats label { display: flex; align-items: center; gap: 9px; padding: 12px 34px 12px 12px }
+  .formats strong { margin: 0 }
+  .formats input { right: 10px }
+  .file { flex-wrap: wrap }
+  .file div { min-width: 100px }
 }
-p {
-  margin: 0;
-}
-
-code,
-.counter {
-  font-family: var(--mono);
-  display: inline-flex;
-  border-radius: 4px;
-  color: var(--text-h);
-}
-
-code {
-  font-size: 15px;
-  line-height: 135%;
-  padding: 4px 8px;
-  background: var(--code-bg);
-}
+.monitor progress { width: 100%; height: 12px; accent-color: var(--blue) }
+.meter-label { display: flex; justify-content: space-between; gap: 8px }
+.meter-label strong { color: var(--blue) }
+.monitor dd, .meter-label { font-variant-numeric: tabular-nums }
+.benchmark { padding: 12px 14px; box-shadow: none }
+.benchmark > * + *, .plot { margin-top: 10px }
+.plot { max-width: 520px }
+.plot svg { display: block; width: 100%; color: var(--blue) }
+.plot .meter-label { flex-wrap: wrap }
+.stats { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)) }
+.stats div { background: #f4f7fb; border-radius: 12px; padding: 14px }
+.stats strong { color: var(--blue); font-size: 22px }
+.runs { overflow-x: auto }
+.runs table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums }
+.runs th, .runs td { padding: 12px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap }
+.runs th:first-child { text-align: left; min-width: 140px; max-width: 240px; white-space: normal; overflow-wrap: anywhere }
+.runs thead { color: var(--muted); font-size: 13px }
