@@ -10,7 +10,18 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 | 4. Schedule across nodes | Planned | Register two workers, route by available resources, detect a lost heartbeat, and retry with a single published result. | Pending |
 | 5. Pilot shared GPU access | Planned | Have a provider offer capacity and a requester complete a job. Enforce a quota and reconcile recorded usage against worker logs. | Pending |
 
+## Private ML pilot after Phase 2 approval
+
+Defer public account registration during local testing. Keep individual worker keys for private access. Require authenticated ownership, isolation and quota checks before opening submissions to other users.
+
+1. On a new phase branch, package one reviewed PyTorch classifier and a small fixed dataset in a versioned worker image. Accept bounded numeric settings only. No uploaded Python, package installation or remote dataset URLs.
+2. Reuse the single GPU slot, cancellation, limits, network isolation and per-job output storage. Stream epochs, validation loss, accuracy and device readings.
+3. Save weights as safetensors with metrics and run configuration. Load them in a fresh trusted process and verify predictions on held-out data. Check cancellation, cross-key access denial, timeouts and cleanup.
+4. Compare repeated local and worker runs using the same seed, hardware, data and training settings. Add editor integration through the same API after these checks pass.
+
 ## Phase 2 evidence
+
+A single Cloud CPU adapter comparison of the 16-frame Wolf turntable used 20% of scene dimensions for the standard baseline. Blender plus output took 30.489 s at 384 × 216 and 64 samples and 8.034 s in preview at 192 × 108 and 8 samples. Both MP4s contained 16 frames. Quality differs. Repeat on NVIDIA hardware before drawing performance conclusions.
 
 Performance reports and CSV export passed a 16-frame Wolf browser run with reduced-resolution CPU Blender and simulated GPU readings. The CSV included frames 1–16 once each. Verify device measurements on the Windows worker before using them in research.
 

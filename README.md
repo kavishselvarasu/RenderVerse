@@ -14,13 +14,21 @@ Choose **Render another project** after download to reset project settings and f
 
 Run only one worker per GPU. If Windows reports 10048, identify the listener before restarting. In PowerShell run `Get-NetTCPConnection -LocalPort 8000 -State Listen | ForEach-Object { Get-CimInstance Win32_Process -Filter "ProcessId = $($_.OwningProcess)" } | Select-Object ProcessId,CommandLine`. Stop an old RenderVerse instance with Ctrl+C in its original terminal after jobs finish. If detached, use `Stop-Process -Id <verified PID> -Confirm` only after confirming it is your idle worker. The launcher checks the port before building and keeps the server attached to the terminal.
 
+### Speed and dashboard
+
+Standard uses the saved resolution and requested sample count. Fast preview halves the saved resolution percentage (rounded down, minimum 1%), caps samples at eight, lowers intermediate PNG compression and uses the veryfast H.264 preset. All requested frames are retained. For a final render switch back to Standard. Playback FPS only changes playback speed.
+
+Open Dashboard to compare successful runs in the current tab. Queue measures waiting for the GPU slot. Blender covers the worker process including container startup. Output includes frame checks and packaging or encoding. Total measures submission through receipt of the file in the browser, including transfer. CSV timing columns repeat per run, so do not sum them over rows. Reloading clears these comparisons. Worker downloads remain subject to key and retention settings.
+
+Docker limits individual file size using MAX_OUTPUT_MB. This does not bound aggregate disk consumption. Keep public uploads disabled until per-job storage quotas and the other security gates are verified.
+
 ### Live render monitoring
 
 During Blender rendering, the job WebSocket reports the current frame and completed writes. The percentage counts saved frames. Sample updates apply to one frame and can restart at 1. After the first frame, estimated time remaining uses up to five recent frame durations. Complex frames can take longer. Queueing, encoding, packaging and transfer are separate. Output checks still run after 100% of frames are written.
 
 Run `nvidia-smi` in the same shell as the backend to check driver access. The worker queries all visible NVIDIA devices about every two seconds during rendering. These are device-wide readings, including other apps. A dash means an unsupported sensor. The worker does not persist readings.
 
-After completion, open **Performance report** under your download or in **History → This tab**. Download the CSV before reloading, changing keys or closing the tab. Worker history retains eligible render outputs only.
+After completion, open **Performance report** under your download or in **Dashboard → This tab**. Download the CSV before reloading, changing keys or closing the tab. Worker history retains eligible render outputs only.
 
 - Each `frame` row measures time between the worker receiving Blender start and write events. Check the reported frame count for missing events. Queue time and video encoding are outside these measurements.
 - Each `poll` row represents one device per sensor query, or an empty reading if unavailable. Blank fields mean unavailable. Elapsed seconds use the worker's monotonic clock from render preparation. Peaks are sampled maxima. Short jobs may have few readings.
@@ -51,7 +59,7 @@ With the launcher, retained results and their index are in `backend/artifacts/`.
 
 - Local development allows trusted loopback requests by default. Set `ENV=production` to require configured credentials. This switch alone does not make the service public-ready.
 - For a managed pilot set `RENDERVERSE_USER_KEYS` to comma-separated, distinct random keys, one per person. Generate each privately with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Supply values through the worker environment. Individual keys take precedence over the optional shared `RENDERVERSE_API_KEY`.
-- Enter the individual key under **Private worker access**. After a refresh re-enter the same key and select **History → Load saved renders**. Key rotation changes ownership lookup. Shared-key and guest sessions get immediate downloads only. Avoid entering keys over plain HTTP outside loopback.
+- Enter the individual key under **Private worker access**. After a refresh re-enter the same key and select **Dashboard → Load saved renders**. Key rotation changes ownership lookup. Shared-key and guest sessions get immediate downloads only. Avoid entering keys over plain HTTP outside loopback.
 - `GET /results` lists up to 100 unexpired results and `GET /results/{id}` downloads one. Send the individual key in `X-API-Key`. Default retention is 24 hours with a 4096 MiB shared store. Configure `ARTIFACT_TTL_HOURS` and `ARTIFACT_STORE_MB`. A response header of `X-Artifact-Saved: false` means keep the immediate download.
 - API clients send a random 32–128 character URL-safe `X-Cancel-Token` with the upload and cancellation. Send the same token as the first WebSocket text message. Production requires the token. For the command-line checks supply your individual key as the client's `RENDERVERSE_API_KEY` in a separate shell.
 - Default limits are 2 CPUs, 4096 MiB host memory, 256 processes and 1800 seconds per container. Configure `WORKER_CPUS`, `WORKER_MEMORY_MB`, `JOB_TIMEOUT_SECONDS`, `MAX_OUTPUT_MB`, `MAX_UPLOAD_MB` and `MAX_EXTRACTED_MB`. Output size checks happen after generation. Provision disk quotas separately.

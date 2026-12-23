@@ -1,3 +1,4 @@
+import Dashboard from "./Dashboard";
 import PerformanceReport from "./PerformanceReport";
 import RenderProgress from "./RenderProgress";
 import { Field, Help, Icon } from "./Controls";
@@ -11,6 +12,11 @@ function generateSecureId(length = 16) {
     return Array.from(array, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, length);
   }
   throw new Error("Secure browser randomness is required.");
+}
+
+function startTimer() {
+  const start = performance.now();
+  return () => (performance.now() - start) / 1000;
 }
 
 export default function App() {
@@ -37,7 +43,10 @@ export default function App() {
   // Settings State
   const [engine, setEngine] = useState("CYCLES");
   const [fps, setFps] = useState(24);
-  const [samples, setSamples] = useState(64);
+  const [standardSamples, setSamples] = useState(64);
+  const [preview, setPreview] = useState(false);
+  const samples = preview ? Math.min(Number(standardSamples) || 8, 8) : standardSamples;
+  const keyVersion = useRef(0);
   const [startFrame, setStartFrame] = useState(1);
   const [endFrame, setEndFrame] = useState(1);
 
@@ -66,6 +75,7 @@ export default function App() {
   };
 
   const loadSaved = async () => {
+    const version = keyVersion.current;
     setHistoryMessage("Loading saved renders…");
     try {
       const response = await fetch(getBackendUrls().httpBase + "/results", {
@@ -73,22 +83,27 @@ export default function App() {
       });
       if (!response.ok) throw new Error("Saved renders require an individual worker key.");
       const results = await response.json();
+      if (keyVersion.current !== version) return;
       setSaved(results);
       setHistoryMessage(results.length ? "" : "No saved renders for this key.");
     } catch (err) {
+      if (keyVersion.current !== version) return;
       setSaved([]);
       setHistoryMessage(err.message);
     }
   };
 
   const downloadSaved = async (item) => {
+    const version = keyVersion.current;
     try {
       const response = await fetch(getBackendUrls().httpBase + "/results/" + item.id, {
         headers: { "X-API-Key": apiKey },
       });
       if (!response.ok) throw new Error("This file has expired or is unavailable.");
+      const blob = await response.blob();
+      if (keyVersion.current !== version) return;
       const link = document.createElement("a");
-      link.href = URL.createObjectURL(await response.blob());
+      link.href = URL.createObjectURL(blob);
       link.download = `render_${item.id}.${item.format.toLowerCase()}`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
@@ -147,6 +162,7 @@ export default function App() {
     setStartFrame(1);
     setEndFrame("");
     setScenePath("");
+    setPreview(false);
     setSelectedFile(file);
   };
 
@@ -189,6 +205,7 @@ export default function App() {
     setEngine("CYCLES");
     setFps(24);
     setSamples(64);
+    setPreview(false);
     browseRef.current?.focus();
     browseRef.current?.scrollIntoView({ block: "center" });
   }
@@ -241,6 +258,7 @@ export default function App() {
       return;
     }
     setMonitor(null);
+    const elapsedSeconds = startTimer();
     setChecking(inspect);
     setIsRendering(true);
     setKeyError("");
@@ -317,6 +335,7 @@ export default function App() {
       if (scenePath) formData.append("scene_path", scenePath);
       formData.append("client_id", clientId);
       formData.append("engine", engine);
+      formData.append("preview", String(preview && !inspect));
       formData.append("samples", Math.min(Math.max(Number(samples) || 64, 1), 1024));
       formData.append("start_frame", inspect ? 1 : first);
       formData.append("end_frame", inspect ? 1 : last);
@@ -367,6 +386,7 @@ export default function App() {
       }
 
       const fileBlob = await response.blob();
+      const elapsed = elapsedSeconds();
       const fileUrl = URL.createObjectURL(fileBlob);
 
       let actualFormat = outputFormat;
@@ -391,11 +411,14 @@ export default function App() {
 
       const newHistoryItem = {
         id: clientId,
-        benchmark: { readings, engine, samples: Number(samples), first, last, fps: actualFormat === "MP4" ? fps : null },
+        elapsed,
+        timings: JSON.parse(response.headers.get("X-Render-Times") || "null"),
+        benchmark: { preview, readings, engine, samples: Number(samples), first, last, fps: actualFormat === "MP4" ? fps : null },
         filename: file.name,
         url: fileUrl,
         format: actualFormat,
         details: [
+          preview ? "Fast preview" : "Standard", elapsed.toFixed(2) + " s total",
           engine === "CYCLES" ? "Cycles" : "Eevee", cameras[cameraMode],
           sampleLimit === String(samples) ? "Cycles sample limit " + sampleLimit : samples + " samples requested",
           sampleLimit && sampleLimit !== String(samples) && "Blender limit " + sampleLimit,
@@ -432,6 +455,7 @@ export default function App() {
     ["Format", outputFormat || "Choose a format"],
     ["Engine", engine === "CYCLES" ? "Cycles" : "Eevee"],
     ["Camera", cameras[cameraMode]],
+    ["Mode", preview ? "Fast preview" : "Standard"],
     ["Samples", samples || "—"],
     [still ? "Frame" : "Frames", outputFormat && validFrame(first) && validFrame(last) && count > 0 ? range : "—"],
   ];
@@ -444,7 +468,7 @@ export default function App() {
       <strong className="brand"><Icon name="cube" />RenderVerse</strong>
       <nav>
         <button aria-pressed={activeTab === "upload"} onClick={() => setActiveTab("upload")}>New render</button>
-        <button aria-pressed={activeTab === "history"} onClick={() => setActiveTab("history")}>History ({history.length})</button>
+        <button aria-pressed={activeTab === "history"} onClick={() => setActiveTab("history")}>Dashboard ({history.length})</button>
       </nav>
     </div></header>
     <main>
@@ -513,6 +537,13 @@ export default function App() {
             </section>
             <section>
               <h2>Render settings</h2>
+              <Field label="Render mode" tip="Fast preview keeps the frame range and playback speed. Smaller frames and fewer samples can look softer or noisier. Switch back to Standard for final output.">
+                <select id="mode" value={preview ? "preview" : "standard"} disabled={isRendering} onChange={e => setPreview(e.target.value === "preview")}>
+                  <option value="standard">Standard · scene resolution</option>
+                  <option value="preview">Fast preview · half dimensions, up to 8 samples</option>
+                </select>
+              </Field>
+              {preview && <small>Preview quality · half width and height, up to 8 samples. Standard restores your settings.</small>}
               <div className="fields">
                 <Field label="Render engine" tip="Cycles uses ray tracing for realistic lighting. Eevee is faster for previews and needs compatible graphics support on the worker.">
                   <select id="engine" value={engine} onChange={e => setEngine(e.target.value)} disabled={isRendering}>
@@ -520,7 +551,7 @@ export default function App() {
                   </select>
                 </Field>
                 <Field label="Samples" tip="RenderVerse defaults to 64 samples per pixel in Cycles. Higher values reduce noise and take longer. Adaptive sampling can stop early. Frame range and playback speed control video length.">
-                  <input id="samples" type="number" min="1" max="1024" value={samples} disabled={isRendering} onChange={e => setSamples(e.target.value)} />
+                  <input id="samples" type="number" min="1" max="1024" value={samples} disabled={isRendering || preview} onChange={e => setSamples(e.target.value)} />
                 </Field>
               </div>
               <Field label="Camera" tip="Scene camera keeps the original shot. Auto Camera frames the subject. Turntable orbits once over the selected sequence.">
@@ -531,9 +562,10 @@ export default function App() {
               {cameraMode !== "scene" && <small>Generated cameras prioritize rigged models and preserve the original file.</small>}
             </section>
             <details><summary>Private worker access</summary>
-              <Field label="Worker key" tip="Required whenever the worker has keys configured. Enter your individual key to retrieve saved renders from History. The browser keeps it in memory and sends it to the worker for access.">
+              <Field label="Worker key" tip="Required whenever the worker has keys configured. Enter your individual key to retrieve saved renders from Dashboard. The browser keeps it in memory and sends it to the worker for access.">
                 <input ref={keyRef} id="key" aria-invalid={!!keyError} aria-describedby={keyError ? "key-error" : undefined} type="password" autoComplete="off" disabled={isRendering} value={apiKey} onChange={e => {
                   setKeyError("");
+                  keyVersion.current++;
                   setApiKey(e.target.value.trim());
                   setSaved([]);
                   setHistoryMessage("");
@@ -555,7 +587,7 @@ export default function App() {
               <a className="primary" href={renderResult.url} download={'render_verse_output.' + renderResult.format.toLowerCase()}>Download {renderResult.format}</a>
               <PerformanceReport item={renderResult} />
               <button onClick={newProject}>Render another project</button>
-              <small>Find this download in History while the tab stays open.</small>
+              <small>Find this download in Dashboard while the tab stays open.</small>
             </section>}
             {isRendering && !checking && monitor && <RenderProgress status={monitor} />}
             <section>
@@ -576,7 +608,8 @@ export default function App() {
           </aside>
         </div>
       </> : <>
-        <h1>Render history</h1>
+        <h1>Render dashboard</h1>
+        <Dashboard history={history} />
         {apiKey && <section><h2>Saved on worker</h2>
           <button onClick={loadSaved} disabled={historyMessage === "Loading saved renders…"}>Load saved renders</button>
           <p role="status">{historyMessage}</p>

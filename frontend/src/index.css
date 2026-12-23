@@ -114,3 +114,11 @@ dd { text-align: right; font-weight: 600; font-size: 14px }
 .plot { max-width: 520px }
 .plot svg { display: block; width: 100%; color: var(--blue) }
 .plot .meter-label { flex-wrap: wrap }
+.stats { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)) }
+.stats div { background: #f4f7fb; border-radius: 12px; padding: 14px }
+.stats strong { color: var(--blue); font-size: 22px }
+.runs { overflow-x: auto }
+.runs table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums }
+.runs th, .runs td { padding: 12px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap }
+.runs th:first-child { text-align: left; min-width: 140px; max-width: 240px; white-space: normal; overflow-wrap: anywhere }
+.runs thead { color: var(--muted); font-size: 13px }

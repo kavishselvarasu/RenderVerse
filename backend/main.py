@@ -16,7 +16,7 @@ import asyncio
 import secrets
 import logging
 from datetime import datetime, timezone
-from time import time
+from time import time, monotonic
 from fastapi import (
     FastAPI, UploadFile, File, BackgroundTasks,
     WebSocket, WebSocketDisconnect, Form, Request, Header
@@ -111,7 +111,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False if "*" in ALLOWED_ORIGINS else True,
-    expose_headers=["X-Artifact-Saved"],
+    expose_headers=["X-Artifact-Saved", "X-Render-Times"],
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key", "X-Cancel-Token"],
 )
@@ -274,6 +274,7 @@ async def render_blend(
     inspect_only: bool = Form(False),
     camera_mode: str = Form("scene"),
     samples: int = Form(64),
+    preview: bool = Form(False),
     fps: int = Form(24, ge=1, le=60),
     start_frame: int = Form(1),
     end_frame: int = Form(1),
@@ -296,7 +297,10 @@ async def render_blend(
     if not (1 <= samples <= 1024):
         return JSONResponse(status_code=400, content={"error": "Samples must be between 1 and 1024."})
 
-    if start_frame < 1 or end_frame < start_frame or (end_frame - start_frame) >= 1000:
+    if preview:
+        samples = min(samples, 8)
+
+    if start_frame < 1 or end_frame > 1048574 or end_frame < start_frame or (end_frame - start_frame) >= 1000:
         return JSONResponse(status_code=400, content={"error": "Invalid frame range (max 1000 frames per job)."})
 
     if len(jobs) >= MAX_QUEUE_SIZE:
@@ -399,10 +403,18 @@ async def render_blend(
             "bpy.context.scene.cycles.device = 'GPU'\n"
         )
 
+        if preview:
+            gpu_script += (
+                "render = bpy.context.scene.render\n"
+                "render.resolution_percentage = max(1, render.resolution_percentage // 2)\n"
+                "render.image_settings.compression = 10\n"
+            )
         (source / "enable_gpu.py").write_text(gpu_script + telemetry.FRAME_HOOKS, encoding="utf-8")
         await report("Queued: Waiting for GPU availability...")
+        queued = monotonic()
         await wait_for_slot(job)
         try:
+            acquired = monotonic()
             if job.cancelled.is_set():
                 raise HTTPException(499, "Job cancelled while queued.")
             record.status = "Rendering"
@@ -441,6 +453,7 @@ async def render_blend(
                 if issue:
                     raise HTTPException(503, issue)
             await monitor.update()
+            blender_start = monotonic()
             polling = asyncio.create_task(monitor.poll(job.cancelled))
             try:
                 await asyncio.wait_for(worker.run_container(command, job.cancelled, monitor.log), worker.TIMEOUT)
@@ -453,6 +466,7 @@ async def render_blend(
                 await asyncio.gather(polling, return_exceptions=True)
             if monitor.stopped:
                 raise HTTPException(503, monitor.stopped)
+            blender_end = monotonic()
             images = [frames / f"frame_{i:04d}.png" for i in range(start_frame, end_frame + 1)]
             size = sum(worker.check_file(image, b"\x89PNG\r\n\x1a\n") for image in images)
             if size > worker.MAX_OUTPUT:
@@ -469,7 +483,7 @@ async def render_blend(
                     "--entrypoint", "ffmpeg", "linuxserver/ffmpeg", "-nostdin", "-framerate", str(fps),
                     "-start_number", str(start_frame), "-i", "/input/frame_%04d.png",
                     "-frames:v", str(len(images)), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "/output/result.mp4"
+                    "-c:v", "libx264", "-preset", "veryfast" if preview else "medium", "-pix_fmt", "yuv420p", "/output/result.mp4"
                 ]
                 await asyncio.wait_for(worker.run_container(command, job.cancelled, report), worker.TIMEOUT)
                 worker.check_file(result, b"ftyp", 4)
@@ -481,6 +495,11 @@ async def render_blend(
                 raise HTTPException(499, "Job cancelled.")
             if result.stat().st_size > worker.MAX_OUTPUT:
                 raise HTTPException(413, "Artifact exceeds the output limit.")
+            timings = {
+                "queue": round(acquired - queued, 3),
+                "blender": round(blender_end - blender_start, 3),
+                "output": round(monotonic() - blender_end, 3),
+            }
             saved = False
             job.finalizing = True
             if job.owner:
@@ -493,7 +512,7 @@ async def render_blend(
             background_tasks.add_task(shutil.rmtree, root, ignore_errors=True)
             delivered = True
             return FileResponse(result, filename=f"render_{client_id}{result.suffix}",
-                                headers={"X-Artifact-Saved": str(saved).lower()})
+                                headers={"X-Artifact-Saved": str(saved).lower(), "X-Render-Times": json.dumps(timings)})
         finally:
             gpu_lock.release()
     except asyncio.TimeoutError:

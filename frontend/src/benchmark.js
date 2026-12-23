@@ -13,5 +13,8 @@ export function csvReport(item) {
       }
     }
   }
-  return rows.join("\r\n") + "\r\n";
+  const extra = [item.benchmark.preview ? "preview" : "standard", item.timings?.queue, item.timings?.blender,
+    item.timings?.output, item.elapsed?.toFixed(3)];
+  return rows.map((row, i) => row + "," + (i ? extra.join(",") :
+    "mode,queue_s,blender_s,output_s,total_s")).join("\r\n") + "\r\n";
 }

@@ -67,6 +67,7 @@ def sandbox(name, source, output):
         "--user", f"{uid or 65534}:{gid or 65534}", "--read-only",
         "--cap-drop=ALL", "--security-opt", "no-new-privileges",
         "--memory", f"{MEMORY_MB}m", "--memory-swap", f"{MEMORY_MB}m",
+        "--ulimit", f"fsize={MAX_OUTPUT}:{MAX_OUTPUT}",
         "--cpus", str(CPUS), "--pids-limit", "256",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
         "-e", "HOME=/tmp", "-e", "PYTHONUNBUFFERED=1",

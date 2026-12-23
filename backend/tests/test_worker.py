@@ -229,3 +229,25 @@ def test_access_before_upload(client, monkeypatch):
     assert response.json() == {"saved_history": True}
     assert "no-store" in response.headers["cache-control"]
     assert submit(client).status_code == 401
+
+
+def test_preview_and_limits(client, monkeypatch):
+    import json
+
+    async def render(command, cancelled, report):
+        mount = command.index("-v")
+        src = main.Path(command[mount + 1].removesuffix(":/input:ro"))
+        out = main.Path(command[mount + 3].removesuffix(":/output:rw"))
+        assert command[command.index("--ulimit") + 1] == f"fsize={worker.MAX_OUTPUT}:{worker.MAX_OUTPUT}"
+        script = (src / "enable_gpu.py").read_text()
+        assert "cycles.samples = 8\n" in script
+        assert "render.resolution_percentage // 2" in script
+        (out / "frame_0001.png").write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+
+    monkeypatch.setattr(worker, "run_container", render)
+    assert submit(client, {"start_frame": 1048575, "end_frame": 1048575}).status_code == 400
+    response = submit(client, {"samples": 64, "preview": True})
+    assert response.status_code == 200
+    timings = json.loads(response.headers["X-Render-Times"])
+    assert set(timings) == {"queue", "blender", "output"}
+    assert min(timings.values()) >= 0
