@@ -122,3 +122,4 @@ dd { text-align: right; font-weight: 600; font-size: 14px }
 .runs th, .runs td { padding: 12px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap }
 .runs th:first-child { text-align: left; min-width: 140px; max-width: 240px; white-space: normal; overflow-wrap: anywhere }
 .runs thead { color: var(--muted); font-size: 13px }
+@media(max-width: 520px) { .bar { flex-wrap: wrap; justify-content: center; padding: 8px 0 } }

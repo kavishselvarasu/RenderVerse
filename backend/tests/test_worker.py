@@ -251,3 +251,72 @@ def test_preview_and_limits(client, monkeypatch):
     timings = json.loads(response.headers["X-Render-Times"])
     assert set(timings) == {"queue", "blender", "output"}
     assert min(timings.values()) >= 0
+
+
+TRAIN = "/train?client_id=train01&epochs=5"
+TOKEN_HEADERS = {"X-Cancel-Token": "a" * 32}
+
+
+def test_training_only_accepts_fixed_workload(client, monkeypatch):
+    assert client.post(TRAIN).status_code == 400
+    assert client.post(TRAIN, headers=TOKEN_HEADERS, content=b"file").status_code == 400
+    assert client.post(TRAIN + "&script=custom", headers=TOKEN_HEADERS).status_code == 400
+    assert client.post(TRAIN + "0", headers=TOKEN_HEADERS).status_code == 400
+    monkeypatch.setattr(main, "API_ACCESS_TOKEN", "private")
+    assert client.post(TRAIN, headers=TOKEN_HEADERS).status_code == 401
+    assert not main.jobs
+
+
+def test_training_sandbox_and_download(client, monkeypatch):
+    async def train(command, cancelled, report):
+        assert main.gpu_lock.locked()
+        assert command[-5:] == ["--gpus", "all", "renderverse-train:1", "--epochs", "5"]
+        assert command[command.index("--network") + 1] == "none"
+        assert "--read-only" in command and "--cap-drop=ALL" in command
+        out = command[command.index("-v") + 3].removesuffix(":/output:rw")
+        await report('RV_EPOCH {"epoch": 1}')
+        (main.Path(out) / "training.zip").write_bytes(archive(["metrics.json", "model.safetensors"]))
+
+    monkeypatch.setattr(worker, "run_container", train)
+    with client.websocket_connect("/ws/train01") as ws:
+        ws.send_text("a" * 32)
+        response = client.post(TRAIN, headers=TOKEN_HEADERS)
+        assert response.status_code == 200
+        assert zipfile.is_zipfile(io.BytesIO(response.content))
+        assert any(ws.receive_text().startswith("RV_EPOCH ") for _ in range(4))
+    assert not main.jobs and not main.gpu_lock.locked()
+    assert not list(main.Path("jobs").iterdir())
+
+
+def test_training_cancel(client, monkeypatch):
+    async def training(command, cancelled, report):
+        await main.cancel_render("train01", "a" * 32, None)
+        assert cancelled.is_set()
+        raise main.HTTPException(499, "Job cancelled.")
+
+    monkeypatch.setattr(worker, "run_container", training)
+    assert client.post(TRAIN, headers=TOKEN_HEADERS).status_code == 499
+    assert not main.jobs and not main.gpu_lock.locked()
+
+
+def test_training_cancelled_while_render_owns_slot(client):
+    async def queued():
+        await main.gpu_lock.acquire()
+        try:
+            task = asyncio.create_task(main.train(
+                SimpleNamespace(query_params={"epochs": "5", "client_id": "train01"}),
+                main.BackgroundTasks(), "train01", 5, "a" * 32, None))
+            await asyncio.sleep(0)
+            with pytest.raises(main.HTTPException) as forbidden:
+                await main.cancel_render("train01", "b" * 32, None)
+            assert forbidden.value.status_code == 403
+            await main.cancel_render("train01", "a" * 32, None)
+            with pytest.raises(main.HTTPException) as stopped:
+                await task
+            assert stopped.value.status_code == 499
+            assert main.gpu_lock.locked() and not main.jobs
+        finally:
+            main.gpu_lock.release()
+
+    from types import SimpleNamespace
+    asyncio.run(queued())
