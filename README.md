@@ -20,7 +20,7 @@ For direct development use the two-server commands below. Allow only explicit br
 ### Check a scene and choose a camera
 
 1. Upload a trusted scene or ZIP. Click **Check scene** to inspect the project inside the Blender container with auto-execution disabled. The report shows the saved engine, camera, dimensions, animation indicators, frame range, base vertex count and potential dependency issues. Inspection and rendering are separate uploads.
-2. Choose **Use scene frames** to copy the saved range, or enter a shorter range. Set the output to MP4 for video. A single frame returns PNG.
+2. Choose an output for each new project. PNG takes one frame. For MP4 video or a ZIP sequence, enter 2–1,000 frames or click **Use scene frames** after inspection. Hover, focus or tap the info buttons for help. Review the summary and estimated video length before rendering.
 3. Keep **Use scene camera** for existing shots. **Auto Camera** creates a fixed camera in memory. **360° Turntable** orbits once over two or more frames while the original animation plays. A 16-frame loop at 24 fps lasts about 0.67 seconds. To direct the shot yourself, save a camera in Blender and choose **Change File**.
 4. Both generated cameras prioritize rigged meshes, then fall back to visible geometry. Framing samples the first, middle and last frames. Check fast motion and complex scenes for clipping. Lighting stays as authored.
 

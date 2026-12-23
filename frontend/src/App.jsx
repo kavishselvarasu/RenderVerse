@@ -1,3 +1,4 @@
+import { Field, Help, Icon } from "./Controls";
 import { useState, useRef } from 'react';
 
 // Generate cryptographically strong random tokens instead of Math.random()
@@ -33,8 +34,8 @@ export default function App() {
   const [samples, setSamples] = useState(64);
   const [startFrame, setStartFrame] = useState(1);
   const [endFrame, setEndFrame] = useState(1);
-  const invalidOrbit = cameraMode === "turntable" && Number(endFrame) <= Number(startFrame);
-  const [outputFormat, setOutputFormat] = useState("ZIP");
+
+  const [outputFormat, setOutputFormat] = useState("");
 
   // History State
   const [history, setHistory] = useState([]);
@@ -105,6 +106,7 @@ export default function App() {
     setError(null);
     setRenderResult(null);
 
+    if (isRendering) return;
     const file = e.dataTransfer.files[0];
     validateAndSetFile(file);
   };
@@ -133,21 +135,42 @@ export default function App() {
     }
     setSceneInfo(null);
     setCameraMode("scene");
+    setOutputFormat("");
+    setProgress("");
+    setStartFrame(1);
+    setEndFrame("");
     setScenePath("");
     setSelectedFile(file);
   };
 
-  const handleZoneClick = () => {
-    if (!isRendering && !selectedFile && fileInputRef.current) {
-      fileInputRef.current.click();
-    }
-  };
-
-  const handleStartRender = async () => {
-    if (selectedFile) {
-      await sendToProviderNode(selectedFile);
-    }
-  };
+  const still = outputFormat === "PNG";
+  const first = Number(startFrame);
+  const last = still ? first : Number(endFrame);
+  const count = last - first + 1;
+  const validFrame = n => Number.isInteger(n) && n >= 1 && n <= 1048574;
+  function validationMessage() {
+    if (!selectedFile) return "Upload a Blender project to begin.";
+    if (!outputFormat) return "Choose PNG, MP4 or ZIP to continue.";
+    if (needsCamera) return "Camera missing. Select Auto Camera, Turntable or change the file.";
+    if (still && cameraMode === "turntable") return "Choose a fixed camera for PNG or switch to MP4 or ZIP.";
+    if (!still && endFrame === "") return "Enter an end frame or use the checked scene range.";
+    if (!validFrame(first) || !validFrame(last)) return "Frame numbers must be whole numbers from 1 to 1,048,574.";
+    if (!still && count < 2) return "End frame must be higher than start frame. Choose PNG for one frame.";
+    if (count > 1000) return "Choose a range of up to 1,000 frames.";
+    if (!Number.isInteger(Number(samples)) || samples < 1 || samples > 1024) return "Enter a whole sample count from 1 to 1,024.";
+    return "";
+  }
+  const issue = validationMessage();
+  const range = still ? String(first) : [first, last].join(" – ");
+  const canUseScene = sceneInfo && sceneInfo.first > 0 && sceneInfo.last > sceneInfo.first && sceneInfo.last - sceneInfo.first < 1000;
+  function changeFile() {
+    setSelectedFile(null);
+    setSceneInfo(null);
+    setOutputFormat("");
+    setProgress("");
+    setError(null);
+    setRenderResult(null);
+  }
 
   const handleCancelRender = async (e) => {
     if (e) e.stopPropagation();
@@ -176,6 +199,7 @@ export default function App() {
   };
 
   const sendToProviderNode = async (file, inspect = false) => {
+    if (isRendering || (!inspect && issue)) return;
     if (!window.crypto?.getRandomValues) {
       setError("Open RenderVerse in a browser with secure randomness.");
       return;
@@ -224,9 +248,10 @@ export default function App() {
       formData.append("client_id", clientId);
       formData.append("engine", engine);
       formData.append("samples", Math.min(Math.max(Number(samples) || 64, 1), 1024));
-      formData.append("start_frame", inspect ? 1 : Math.max(Number(startFrame) || 1, 1));
-      formData.append("end_frame", inspect ? 1 : Math.max(Number(endFrame) || 1, 1));
-      formData.append("output_format", outputFormat);
+      formData.append("start_frame", inspect ? 1 : first);
+      formData.append("end_frame", inspect ? 1 : last);
+      // The worker returns PNG for equal frame numbers and accepts ZIP or MP4 for sequences.
+      formData.append("output_format", !inspect && outputFormat === "MP4" ? "MP4" : "ZIP");
 
       const headers = {
         "X-Cancel-Token": cancelToken
@@ -299,6 +324,7 @@ export default function App() {
       };
       setHistory((prev) => [newHistoryItem, ...prev]);
       setSelectedFile(null);
+      setOutputFormat("");
 
     } catch (err) {
       setProgress("");
@@ -314,409 +340,154 @@ export default function App() {
     }
   };
 
-  return (
-    <div style={{ minHeight: "100vh", backgroundColor: "#F8F9FA", padding: "3rem 1rem", fontFamily: "'Inter', system-ui, sans-serif", color: "#202124" }}>
-      <div style={{ maxWidth: "800px", margin: "0 auto" }}>
+  const cameras = { scene: "Scene camera", auto: "Auto Camera", turntable: "360° Turntable" };
+  const formats = { PNG: "Single image", MP4: "Video · 24 fps", ZIP: "PNG sequence" };
+  const summary = [
+    ["Project", selectedFile?.name || "No file selected"],
+    ["Format", outputFormat || "Choose a format"],
+    ["Engine", engine === "CYCLES" ? "Cycles" : "Eevee"],
+    ["Camera", cameras[cameraMode]],
+    ["Samples", samples || "—"],
+    [still ? "Frame" : "Frames", outputFormat && validFrame(first) && validFrame(last) && count > 0 ? range : "—"],
+  ];
+  if (outputFormat === "MP4" && count >= 2 && validFrame(first) && validFrame(last)) {
+    summary.push(["Video length", (count / 24).toFixed(2) + " s"]);
+  }
 
-        <header style={{ marginBottom: "2.5rem" }}>
-          <h1 style={{ fontSize: "2rem", fontWeight: "600", margin: "0 0 0.5rem 0", color: "#1A73E8" }}>Render Verse</h1>
-          <p style={{ margin: "0", color: "#5F6368", fontSize: "1rem" }}>Decentralized GPU Rendering Node</p>
-        </header>
-
-        <div style={{ display: "flex", gap: "1rem", marginBottom: "1.5rem", borderBottom: "1px solid #E8EAED", paddingBottom: "0.5rem" }}>
-          <button
-            onClick={() => setActiveTab('upload')}
-            style={{ background: "none", border: "none", fontSize: "1rem", fontWeight: activeTab === 'upload' ? "600" : "400", color: activeTab === 'upload' ? "#1A73E8" : "#5F6368", cursor: "pointer", borderBottom: activeTab === 'upload' ? "2px solid #1A73E8" : "none", paddingBottom: "0.5rem" }}
-          >
-            New Render
-          </button>
-          <button
-            onClick={() => setActiveTab('history')}
-            style={{ background: "none", border: "none", fontSize: "1rem", fontWeight: activeTab === 'history' ? "600" : "400", color: activeTab === 'history' ? "#1A73E8" : "#5F6368", cursor: "pointer", borderBottom: activeTab === 'history' ? "2px solid #1A73E8" : "none", paddingBottom: "0.5rem" }}
-          >
-            History ({history.length})
-          </button>
-        </div>
-
-        {activeTab === 'upload' && (
-          <>
-            <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", marginBottom: "2rem", backgroundColor: "#FFFFFF", padding: "1.5rem", borderRadius: "12px", boxShadow: "0 1px 3px rgba(0,0,0,0.08)" }}>
-              <details>
-                <summary>Private worker access</summary>
-                <label>Worker key (optional)
-                  <input type="password" autoComplete="off" disabled={isRendering}
-                    value={apiKey} onChange={e => {
-                      setApiKey(e.target.value);
-                      setSaved([]);
-                      setHistoryMessage("");
-                      history.forEach(item => URL.revokeObjectURL(item.url));
-                      setHistory([]);
-                      setRenderResult(null);
-                    }} />
-                </label>
-              </details>
-              <div style={{ display: "flex", gap: "1.5rem" }}>
-                <div style={{ flex: 1 }}>
-                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "600", marginBottom: "0.5rem", color: "#5F6368", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                    Render Engine
-                  </label>
-                  <select
-                    value={engine}
-                    onChange={(e) => setEngine(e.target.value)}
-                    disabled={isRendering}
-                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", cursor: isRendering ? "not-allowed" : "pointer" }}
-                  >
-                    <option value="CYCLES">Cycles (GPU Raytraced)</option>
-                    <option value="BLENDER_EEVEE">Eevee (Real-time)</option>
+  return <>
+    <header><div className="bar">
+      <strong className="brand"><Icon name="cube" />RenderVerse</strong>
+      <nav>
+        <button aria-pressed={activeTab === "upload"} onClick={() => setActiveTab("upload")}>New render</button>
+        <button aria-pressed={activeTab === "history"} onClick={() => setActiveTab("history")}>History ({history.length})</button>
+      </nav>
+    </div></header>
+    <main>
+      {activeTab === "upload" ? <>
+        <h1>New render</h1>
+        <div className="workspace">
+          <div className="config">
+            <section>
+              <h2>Project <Help name="Project">Choose a trusted .blend file or ZIP with its linked assets. Pack textures or use relative paths. The upload limit is 500 MiB.</Help></h2>
+              <input hidden type="file" ref={fileInputRef} onChange={handleFileSelect} accept=".blend,.zip" />
+              {!selectedFile ? <button className={'drop ' + (isDragging ? 'dragging' : '')}
+                onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}
+                onClick={() => fileInputRef.current.click()}>
+                <Icon name="upload" /><strong>Drop your file here or <span>browse</span></strong>
+                <small>.blend or .zip · Up to 500 MiB</small>
+              </button> : <>
+                <div className="file"><Icon name="cube" /><div><strong>{selectedFile.name}</strong>
+                  <small>{(selectedFile.size / 1048576).toFixed(2)} MiB</small></div>
+                  <button onClick={changeFile} disabled={isRendering}>Change file</button>
+                </div>
+                {selectedFile.name.toLowerCase().endsWith(".zip") &&
+                  <Field label="Main scene path" tip="Required when the ZIP includes more than one .blend. Enter the exact path inside the archive.">
+                    <input id="path" disabled={isRendering} value={scenePath} placeholder="project/main.blend"
+                      onChange={e => { setScenePath(e.target.value); setSceneInfo(null); }} />
+                  </Field>}
+                <div className="actions">
+                  <button disabled={isRendering} onClick={() => sendToProviderNode(selectedFile, true)}>Check scene</button>
+                  <Help name="Check scene">Inspect the camera, frame range and external assets before rendering. This uploads your file separately.</Help>
+                </div>
+                {sceneInfo && <div className="report" role="status">
+                  <strong>Blender {sceneInfo.version} · {sceneInfo.width} × {sceneInfo.height}</strong>
+                  <div>Camera: {sceneInfo.camera || "Missing"} · Saved engine: {sceneInfo.engine}</div>
+                  <div>{sceneInfo.animation ? "Animation data found" : "No animation data detected"} · Frames {sceneInfo.first}–{sceneInfo.last}</div>
+                  <small>{sceneInfo.vertices.toLocaleString()} base vertices · {sceneInfo.missing} unresolved assets · {(sceneInfo.width * sceneInfo.height * 4 / 1048576).toFixed(1)} MiB per raw RGBA frame</small>
+                  {sceneInfo.warnings.map(w => <p key={w}>{w}</p>)}
+                </div>}
+              </>}
+            </section>
+            <section>
+              <h2>Output format <Help name="Output format">PNG renders one still. MP4 plays a video at 24 frames per second. ZIP keeps every frame as a separate PNG for editing.</Help></h2>
+              <div className="formats" role="radiogroup" aria-label="Output format" aria-required="true">
+                {Object.entries(formats).map(([format, description]) =>
+                  <label key={format}>
+                    <input type="radio" name="format" value={format} required disabled={!selectedFile || isRendering} checked={outputFormat === format}
+                      onChange={() => { setOutputFormat(format); setError(null); }} />
+                    <Icon name={format} /><strong>{format}</strong><small>{description}</small>
+                  </label>)}
+              </div>
+              {outputFormat && <>
+                <div className="fields">
+                  <Field label={still ? "Frame" : "Start frame"} tip="The first frame to render, starting at 1. For a PNG this is the only frame.">
+                    <input id="start" type="number" min="1" disabled={isRendering} value={startFrame} onChange={e => setStartFrame(e.target.value)} />
+                  </Field>
+                  {!still && <Field label="End frame" tip="This frame is included. Select 2–1,000 frames. At 24 fps, 48 frames give two seconds of video.">
+                    <input id="end" type="number" min={first + 1} placeholder="Last frame" disabled={isRendering} value={endFrame} onChange={e => setEndFrame(e.target.value)} />
+                  </Field>}
+                </div>
+                {canUseScene && !still && <button disabled={isRendering} onClick={() => { setStartFrame(sceneInfo.first); setEndFrame(sceneInfo.last); }}>Use scene frames ({sceneInfo.first}–{sceneInfo.last})</button>}
+                {sceneInfo && validFrame(last) && (first < sceneInfo.first || last > sceneInfo.last) && <p>Selected frames extend outside the saved range.</p>}
+              </>}
+            </section>
+            <section>
+              <h2>Render settings</h2>
+              <div className="fields">
+                <Field label="Render engine" tip="Cycles uses ray tracing for realistic lighting. Eevee is faster for previews and needs compatible graphics support on the worker.">
+                  <select id="engine" value={engine} onChange={e => setEngine(e.target.value)} disabled={isRendering}>
+                    <option value="CYCLES">Cycles</option><option value="BLENDER_EEVEE">Eevee</option>
                   </select>
-                </div>
-
-                <div style={{ flex: 1 }}>
-                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "600", marginBottom: "0.5rem", color: "#5F6368", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                    Sample Count
-                  </label>
-                  <input
-                    type="number"
-                    value={samples}
-                    onChange={(e) => setSamples(e.target.value)}
-                    disabled={isRendering}
-                    min="1" max="1024"
-                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", boxSizing: "border-box" }}
-                  />
-                </div>
+                </Field>
+                <Field label="Samples" tip="More samples can reduce noise and increase render time. Try 8 for a quick Cycles preview or 64 for a cleaner result.">
+                  <input id="samples" type="number" min="1" max="1024" value={samples} disabled={isRendering} onChange={e => setSamples(e.target.value)} />
+                </Field>
               </div>
-
-              <div style={{ display: "flex", gap: "1.5rem" }}>
-                <div style={{ flex: 1 }}>
-                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "600", marginBottom: "0.5rem", color: "#5F6368", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                    Start Frame
-                  </label>
-                  <input
-                    type="number"
-                    value={startFrame}
-                    onChange={(e) => setStartFrame(e.target.value)}
-                    disabled={isRendering}
-                    min="1"
-                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", boxSizing: "border-box" }}
-                  />
-                </div>
-
-                <div style={{ flex: 1 }}>
-                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "600", marginBottom: "0.5rem", color: "#5F6368", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                    End Frame
-                  </label>
-                  <input
-                    type="number"
-                    value={endFrame}
-                    onChange={(e) => setEndFrame(e.target.value)}
-                    disabled={isRendering}
-                    min="1"
-                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", boxSizing: "border-box" }}
-                  />
-                </div>
-
-                <div style={{ flex: 1 }}>
-                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "600", marginBottom: "0.5rem", color: "#5F6368", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                    Output Format
-                  </label>
-                  <select
-                    value={outputFormat}
-                    onChange={(e) => setOutputFormat(e.target.value)}
-                    disabled={isRendering}
-                    style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid #DADCE0", fontSize: "1rem", backgroundColor: "#F8F9FA", color: "#202124", outline: "none", cursor: isRendering ? "not-allowed" : "pointer" }}
-                  >
-                    <option value="ZIP">Image Sequence (.zip)</option>
-                    <option value="MP4">Video (.mp4)</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            <div style={{
-              backgroundColor: "#FFFFFF",
-              borderRadius: "12px",
-              boxShadow: "0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)",
-              padding: "2.5rem",
-              marginBottom: "2rem"
-            }}>
-
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleFileSelect}
-                accept=".blend,.zip"
-                style={{ display: "none" }}
-              />
-
-              <div
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
-                onClick={handleZoneClick}
-                style={{
-                  border: isDragging ? "2px solid #1A73E8" : "2px dashed #DADCE0",
-                  backgroundColor: isDragging ? "#E8F0FE" : "#F8F9FA",
-                  padding: "4rem 2rem",
-                  textAlign: "center",
-                  borderRadius: "8px",
-                  cursor: (!selectedFile && !isRendering) ? "pointer" : "default",
-                  transition: "all 0.2s ease"
-                }}
-              >
-                {isRendering ? (
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "1.25rem" }}>
-                    <div style={{
-                      width: "40px", height: "40px",
-                      border: "3px solid #E8F0FE", borderTop: "3px solid #1A73E8",
-                      borderRadius: "50%", animation: "spin 1s linear infinite"
-                    }} />
-                    <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
-                    <p style={{ margin: 0, fontWeight: "600", color: "#1A73E8", fontSize: "1.05rem" }}>
-                      {checking ? "Checking scene…" : progress && progress.startsWith("Queued:") ? "Job Queued — Waiting for GPU" : "GPU Allocated & Processing"}
-                    </p>
-                    <button
-                      onClick={handleCancelRender}
-                      style={{
-                        padding: "0.6rem 1.5rem",
-                        borderRadius: "6px",
-                        border: "1px solid #D93025",
-                        backgroundColor: "#FCE8E6",
-                        color: "#D93025",
-                        fontWeight: "600",
-                        cursor: "pointer",
-                        transition: "all 0.2s"
-                      }}
-                      onMouseOver={(e) => {
-                        e.target.style.backgroundColor = "#D93025";
-                        e.target.style.color = "#FFFFFF";
-                      }}
-                      onMouseOut={(e) => {
-                        e.target.style.backgroundColor = "#FCE8E6";
-                        e.target.style.color = "#D93025";
-                      }}
-                    >
-                      {checking ? "Cancel Check" : "Cancel Render"}
-                    </button>
-                  </div>
-                ) : selectedFile ? (
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "1.5rem" }}>
-                    <div style={{ backgroundColor: "#FFFFFF", padding: "1rem 2rem", borderRadius: "8px", border: "1px solid #DADCE0", boxShadow: "0 1px 2px rgba(0,0,0,0.05)" }}>
-                      <p style={{ margin: "0 0 0.25rem 0", fontWeight: "600", color: "#202124", fontSize: "1.1rem" }}>{selectedFile.name}</p>
-                      {selectedFile.name.toLowerCase().endsWith(".zip") && (
-                        <label style={{ display: "block", margin: "1rem 0" }}>
-                          Main scene path (required for multiple scenes)
-                          <input style={{ display: "block", width: "100%", padding: "0.5rem" }}
-                            value={scenePath} placeholder="project/main.blend"
-                            onChange={e => { setScenePath(e.target.value); setSceneInfo(null); }} />
-                        </label>
-                      )}
-                      <p style={{ margin: 0, fontSize: "0.85rem", color: "#5F6368" }}>{(selectedFile.size / (1024 * 1024)).toFixed(2)} MB</p>
-                    </div>
-                    <section style={{ textAlign: "left", width: "100%", maxWidth: 440, cursor: "default" }}>
-                      <button type="button" onClick={() => sendToProviderNode(selectedFile, true)}
-                        style={{ color: "#1557B0", background: "white", border: "1px solid #aac7ef", borderRadius: 8, padding: "0.6rem 1rem", cursor: "pointer" }}>
-                        Check scene
-                      </button>
-                      {sceneInfo && (
-                        <div role="status" style={{ margin: "1rem 0", lineHeight: 1.6, fontSize: "0.92rem", overflowWrap: "anywhere" }}>
-                          <strong>Blender {sceneInfo.version} · {sceneInfo.width} × {sceneInfo.height}</strong>
-                          <div>Camera: {sceneInfo.camera || "Missing"} · Saved engine: {sceneInfo.engine}</div>
-                          <div>{sceneInfo.animation ? "Animation data found" : "No animation data detected"} · Frames {sceneInfo.first}–{sceneInfo.last}</div>
-                          <div>{sceneInfo.vertices.toLocaleString()} base vertices · {sceneInfo.missing} unresolved assets</div>
-                          <div>Raw RGBA frame: {(sceneInfo.width * sceneInfo.height * 4 / 1048576).toFixed(1)} MiB before compression</div>
-                          {sceneInfo.warnings.map(warning => <p key={warning} style={{ color: "#894500" }}>{warning}</p>)}
-                          {sceneInfo.first >= 1 && sceneInfo.last - sceneInfo.first < 1000 &&
-                            <button type="button" onClick={() => { setStartFrame(sceneInfo.first); setEndFrame(sceneInfo.last); }}>Use scene frames</button>}
-                          {(Number(startFrame) < sceneInfo.first || Number(endFrame) > sceneInfo.last) &&
-                            <p>Selected frames extend outside the saved range.</p>}
-                        </div>
-                      )}
-                      <label style={{ display: "block", marginTop: 14 }}>Camera
-                        <select value={cameraMode} onChange={e => setCameraMode(e.target.value)}
-                          style={{ display: "block", width: "100%", marginTop: 6, padding: 10, background: "white", border: "1px solid #dadce0", borderRadius: 8 }}>
-                          <option value="scene">Use scene camera</option>
-                          <option value="auto">Auto Camera</option>
-                          <option value="turntable">360° Turntable</option>
-                        </select>
-                      </label>
-                      {needsCamera && <p role="alert">Choose Auto Camera or 360° Turntable, or add a camera in Blender and use Change File.</p>}
-                      {invalidOrbit && <p role="alert">Set the end frame higher than the start frame for an orbit.</p>}
-                      {cameraMode !== "scene" && <p>Frames the rigged subject when available, otherwise the visible geometry. Your file stays intact.</p>}
-                    </section>
-                    <div style={{ display: "flex", gap: "1.5rem" }}>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); setSelectedFile(null); setError(null); }}
-                        style={{ padding: "0.6rem 1.5rem", borderRadius: "6px", border: "1px solid #DADCE0", backgroundColor: "#FFFFFF", color: "#5F6368", fontWeight: "600", cursor: "pointer", transition: "all 0.2s" }}
-                        onMouseOver={(e) => e.target.style.backgroundColor = "#F8F9FA"}
-                        onMouseOut={(e) => e.target.style.backgroundColor = "#FFFFFF"}
-                      >
-                        Change File
-                      </button>
-                      <button
-                        disabled={Boolean(needsCamera || invalidOrbit)}
-                        onClick={(e) => { e.stopPropagation(); handleStartRender(); }}
-                        style={{ padding: "0.6rem 1.5rem", borderRadius: "6px", border: "none", backgroundColor: "#1A73E8", color: "#FFFFFF", fontWeight: "600", cursor: "pointer", boxShadow: "0 1px 2px rgba(0,0,0,0.1)", transition: "all 0.2s" }}
-                        onMouseOver={(e) => e.target.style.backgroundColor = "#1557B0"}
-                        onMouseOut={(e) => e.target.style.backgroundColor = "#1A73E8"}
-                      >
-                        Start Render
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#5F6368" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ marginBottom: "1rem" }}>
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                      <polyline points="17 8 12 3 7 8"></polyline>
-                      <line x1="12" y1="3" x2="12" y2="15"></line>
-                    </svg>
-                    <p style={{ margin: 0, fontSize: "1.1rem" }}>Drag and drop or <strong>click to upload</strong></p>
-                    <p style={{ margin: "0.5rem 0 0 0", fontSize: "0.9rem", color: "#80868B" }}>Upload a .blend file or a .zip project folder</p>
-                  </div>
-                )}
-              </div>
-
-              {progress && (
-                <div style={{ marginTop: "2rem", backgroundColor: "#202124", borderRadius: "8px", padding: "1rem", overflow: "hidden" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem", borderBottom: "1px solid #3C4043", paddingBottom: "0.5rem" }}>
-                    <div style={{ width: "8px", height: "8px", borderRadius: "50%", backgroundColor: "#34A853" }}></div>
-                    <span style={{ color: "#9AA0A6", fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>Live Terminal</span>
-                  </div>
-                  <p style={{ margin: 0, color: "#34A853", fontSize: "0.9rem", fontFamily: "'Fira Code', monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                    &gt; {progress}
-                  </p>
-                </div>
-              )}
-
-              {error && (
-                <div style={{ marginTop: "1.5rem", padding: "1rem", backgroundColor: "#FCE8E6", color: "#D93025", borderRadius: "6px", fontSize: "0.95rem" }}>
-                  <strong>Notice:</strong> {error}
-                </div>
-              )}
-            </div>
-
-            {renderResult && (
-              <div style={{
-                backgroundColor: "#FFFFFF",
-                borderRadius: "12px",
-                boxShadow: "0 4px 6px -1px rgba(0, 0, 0, 0.1)",
-                padding: "2rem",
-                textAlign: "center",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center"
-              }}>
-                <h3 style={{ margin: "0 0 1.5rem 0", color: "#202124" }}>Render Complete</h3>
-
-                {renderResult.format === 'PNG' ? (
-                  <img
-                    src={renderResult.url}
-                    alt="Rendered Frame"
-                    style={{ maxWidth: "100%", borderRadius: "8px", marginBottom: "1.5rem", boxShadow: "0 4px 12px rgba(0,0,0,0.15)" }}
-                  />
-                ) : renderResult.format === 'MP4' ? (
-                  <video
-                    src={renderResult.url}
-                    controls
-                    style={{ maxWidth: "100%", borderRadius: "8px", marginBottom: "1.5rem", boxShadow: "0 4px 12px rgba(0,0,0,0.15)" }}
-                  />
-                ) : (
-                  <div style={{ backgroundColor: "#F8F9FA", border: "1px solid #DADCE0", borderRadius: "8px", padding: "2rem", marginBottom: "1.5rem", width: "100%", maxWidth: "300px" }}>
-                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#1A73E8" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ marginBottom: "1rem" }}>
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                      <polyline points="7 10 12 15 17 10"></polyline>
-                      <line x1="12" y1="15" x2="12" y2="3"></line>
-                    </svg>
-                    <p style={{ margin: 0, fontWeight: "500", color: "#202124" }}>Frames Archived</p>
-                    <p style={{ margin: "0.25rem 0 0 0", fontSize: "0.85rem", color: "#5F6368" }}>.zip file generated</p>
-                  </div>
-                )}
-
-                <a
-                  href={renderResult.url}
-                  download={`render_verse_output.${renderResult.format.toLowerCase()}`}
-                  style={{
-                    display: "inline-block",
-                    backgroundColor: "#1A73E8",
-                    color: "#FFFFFF",
-                    padding: "0.75rem 1.5rem",
-                    borderRadius: "6px",
-                    textDecoration: "none",
-                    fontWeight: "500",
-                    fontSize: "1rem",
-                    transition: "background-color 0.2s"
-                  }}
-                  onMouseOver={(e) => e.target.style.backgroundColor = "#1557B0"}
-                  onMouseOut={(e) => e.target.style.backgroundColor = "#1A73E8"}
-                >
-                  Download .{renderResult.format.toLowerCase()}
-                </a>
-              </div>
-            )}
-          </>
-        )}
-
-        {activeTab === 'history' && (
-          <div style={{ backgroundColor: "#FFFFFF", borderRadius: "12px", boxShadow: "0 4px 6px -1px rgba(0, 0, 0, 0.1)", padding: "2.5rem" }}>
-            <h2 style={{ margin: "0 0 1.5rem 0", color: "#202124", fontSize: "1.5rem" }}>Recent Renders</h2>
-            {apiKey && (
-              <section style={{ marginBottom: "2rem" }}>
-                <button onClick={loadSaved} disabled={historyMessage === "Loading saved renders…"}>
-                  Load saved renders from worker
-                </button>
-                <p role="status">{historyMessage}</p>
-                {saved.map(item => (
-                  <p key={item.id}>
-                    <button onClick={() => downloadSaved(item)}>Download {item.format}</button>
-                    {" "}{item.filename} · Expires {new Date(item.expires * 1000).toLocaleString()}
-                  </p>
-                ))}
-              </section>
-            )}
-            <h3>This tab</h3>
-            {history.length === 0 ? (
-              <p style={{ color: "#5F6368", textAlign: "center", padding: "2rem 0" }}>No renders yet. Upload a file to get started.</p>
-            ) : (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: "1.5rem" }}>
-                {history.map((item) => (
-                  <div key={item.id} style={{ border: "1px solid #E8EAED", borderRadius: "8px", overflow: "hidden" }}>
-
-                    <div style={{ width: "100%", height: "150px", backgroundColor: "#F8F9FA", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", borderBottom: "1px solid #E8EAED" }}>
-                      {item.format === 'PNG' ? (
-                        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#5F6368" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                          <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                          <polyline points="21 15 16 10 5 21"></polyline>
-                        </svg>
-                      ) : item.format === 'MP4' ? (
-                        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#5F6368" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                          <polygon points="5 3 19 12 5 21 5 3"></polygon>
-                        </svg>
-                      ) : (
-                        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#5F6368" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                          <polyline points="7 10 12 15 17 10"></polyline>
-                          <line x1="12" y1="15" x2="12" y2="3"></line>
-                        </svg>
-                      )}
-                      <span style={{ marginTop: "0.5rem", fontSize: "0.8rem", color: "#5F6368", fontWeight: "500" }}>
-                        {item.format === 'PNG' ? 'Image File' : item.format === 'MP4' ? 'Video File' : 'ZIP Archive'}
-                      </span>
-                    </div>
-
-                    <div style={{ padding: "1rem", backgroundColor: "#FFFFFF" }}>
-                      <p style={{ margin: "0 0 0.5rem 0", fontWeight: "500", fontSize: "0.9rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={item.filename}>{item.filename}</p>
-                      <p style={{ margin: 0, fontSize: "0.75rem", color: "#80868B" }}>{item.timestamp}</p>
-                      <a href={item.url} download={`render_${item.filename}.${item.format.toLowerCase()}`} style={{ display: "block", marginTop: "0.75rem", fontSize: "0.85rem", color: "#1A73E8", textDecoration: "none", fontWeight: "500" }}>Download .{item.format.toLowerCase()}</a>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+              <Field label="Camera" tip="Scene camera keeps the original shot. Auto Camera frames the subject. Turntable orbits once over the selected sequence.">
+                <select id="camera" value={cameraMode} disabled={isRendering} onChange={e => setCameraMode(e.target.value)}>
+                  {Object.entries(cameras).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </Field>
+              {cameraMode !== "scene" && <small>Generated cameras prioritize rigged models and preserve the original file.</small>}
+            </section>
+            <details><summary>Private worker access</summary>
+              <Field label="Worker key" tip="Optional for local use. Enter your individual key to retrieve saved renders from History. It stays in this tab.">
+                <input id="key" type="password" autoComplete="off" disabled={isRendering} value={apiKey} onChange={e => {
+                  setApiKey(e.target.value);
+                  setSaved([]);
+                  setHistoryMessage("");
+                  history.forEach(item => URL.revokeObjectURL(item.url));
+                  setHistory([]);
+                  setRenderResult(null);
+                }} />
+              </Field>
+            </details>
           </div>
-        )}
-
-      </div>
-    </div>
-  );
+          <aside>
+            {renderResult && <section className="result">
+              <h2>Render complete</h2>
+              {renderResult.format === "PNG" && <img src={renderResult.url} alt="Rendered frame" />}
+              {renderResult.format === "MP4" && <video controls src={renderResult.url} />}
+              <a className="primary" href={renderResult.url} download={'render_verse_output.' + renderResult.format.toLowerCase()}>Download {renderResult.format}</a>
+            </section>}
+            <section>
+              <h2>Render summary</h2>
+              <dl>{summary.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+              {isRendering ? <button className="cancel" onClick={handleCancelRender}>{checking ? "Cancel check" : "Cancel render"}</button> :
+                <>
+                  <p role="status">{issue || "Ready to render."}</p>
+                  <button className="primary" disabled={!!issue} onClick={() => sendToProviderNode(selectedFile)}>
+                    {outputFormat ? "Render " + outputFormat : "Start render"}
+                  </button>
+                </>}
+              {error && <p className="error" role="alert">{error}</p>}
+            </section>
+            <div className="terminal"><strong>{checking ? "Scene check" : "Live terminal"}</strong><p role="status">{progress || "Waiting for a job…"}</p></div>
+          </aside>
+        </div>
+      </> : <>
+        <h1>Render history</h1>
+        {apiKey && <section><h2>Saved on worker</h2>
+          <button onClick={loadSaved} disabled={historyMessage === "Loading saved renders…"}>Load saved renders</button>
+          <p role="status">{historyMessage}</p>
+          {saved.map(item => <div className="file" key={item.id}><div>{item.filename}<small>Expires {new Date(item.expires * 1000).toLocaleString()}</small></div>
+            <button onClick={() => downloadSaved(item)}>Download {item.format}</button></div>)}
+        </section>}
+        <section><h2>This tab</h2>{!history.length && <p>No renders yet.</p>}
+          {history.map(item => <div className="file" key={item.id}><Icon name={item.format} /><div>{item.filename}<small>{item.timestamp}</small></div>
+            <a href={item.url} download={'render_' + item.filename + '.' + item.format.toLowerCase()}>Download {item.format}</a></div>)}
+        </section>
+      </>}
+    </main>
+  </>;
 }
