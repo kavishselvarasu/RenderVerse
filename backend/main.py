@@ -124,11 +124,13 @@ async def add_security_headers(request: Request, call_next):
             return JSONResponse({"error": "Origin denied."}, status_code=403)
         if not verify_api_key(request.headers.get("x-api-key")):
             return JSONResponse({"error": "Unauthorized API key."}, status_code=401)
-        if request.url.path == "/render":
+        if request.url.path in {"/render", "/train"}:
             client_ip = request.client.host if request.client else "unknown"
             if not check_rate_limit(client_ip):
                 return JSONResponse({"error": "Render request rate exceeded."}, status_code=429)
             size = request.headers.get("content-length", "")
+            if request.url.path == "/train" and (size != "0" or "transfer-encoding" in request.headers):
+                return JSONResponse({"error": "Training accepts no uploads."}, status_code=400)
             if not size.isdecimal() or "transfer-encoding" in request.headers:
                 return JSONResponse({"error": "Content-Length required."}, status_code=411)
             if int(size) > MAX_UPLOAD_BYTES + 1024**2:
@@ -263,6 +265,96 @@ async def wait_for_slot(job):
         cancelled.cancel()
 
 
+def reporter(client_id, job):
+    async def report(message):
+        connection = connections.get(client_id)
+        if connection and secrets.compare_digest(connection[0], job.token):
+            try:
+                await asyncio.wait_for(connection[1].send_text(message), 2)
+            except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError, OSError):
+                if connections.get(client_id) is connection:
+                    connections.pop(client_id)
+
+    return report
+
+
+async def run_gpu(command, job, monitor, report):
+    if telemetry.MAX_TEMP or telemetry.MIN_FREE:
+        await report("Checking GPU safety limits...")
+        monitor.gpus = await asyncio.to_thread(telemetry.gpu_readings)
+        if job.cancelled.is_set():
+            raise HTTPException(499, "Job cancelled during GPU checks.")
+        issue = telemetry.safety_issue(monitor.gpus, preflight=True)
+        if issue:
+            raise HTTPException(503, issue)
+    await monitor.update()
+    started = monotonic()
+    polling = asyncio.create_task(monitor.poll(job.cancelled))
+    try:
+        await asyncio.wait_for(worker.run_container(command, job.cancelled, monitor.log), worker.TIMEOUT)
+    except HTTPException as exc:
+        if exc.status_code == 499 and monitor.stopped:
+            raise HTTPException(503, monitor.stopped) from exc
+        raise
+    finally:
+        polling.cancel()
+        await asyncio.gather(polling, return_exceptions=True)
+    if monitor.stopped:
+        raise HTTPException(503, monitor.stopped)
+    return started, monotonic()
+
+
+@app.post("/train")
+async def train(request: Request, background_tasks: BackgroundTasks, client_id: str, epochs: int,
+                x_cancel_token: str = Header(default=""), x_api_key: str | None = Header(default=None)):
+    if set(request.query_params) != {"client_id", "epochs"} or not 1 <= epochs <= 20:
+        raise HTTPException(400, "Choose 1 to 20 epochs for the built-in classifier.")
+    if not CLIENT_ID_REGEX.fullmatch(client_id) or not TOKEN.fullmatch(x_cancel_token):
+        raise HTTPException(400, "Invalid job ID or cancellation token.")
+    if client_id in jobs:
+        raise HTTPException(409, "Job ID already active.")
+    if len(jobs) >= MAX_QUEUE_SIZE:
+        raise HTTPException(503, "Server queue is full.")
+    job = Job(x_cancel_token, artifacts.owner(x_api_key))
+    report = reporter(client_id, job)
+    jobs[client_id] = job
+    root = None
+    delivered = False
+    try:
+        await report("Queued for training…")
+        await wait_for_slot(job)
+        try:
+            Path("jobs").mkdir(exist_ok=True)
+            root = Path(tempfile.mkdtemp(dir="jobs")).resolve()
+            source, out = root / "input", root / "output"
+            source.mkdir()
+            out.mkdir()
+            command = worker.sandbox("rvtrain_" + root.name, source, out) + [
+                "--gpus", "all", "renderverse-train:1", "--epochs", str(epochs)]
+            await report("Starting the PyTorch worker…")
+            monitor = telemetry.RenderMonitor(1, epochs, report)
+            await run_gpu(command, job, monitor, report)
+            if job.cancelled.is_set():
+                raise HTTPException(499, "Training cancelled.")
+            result = out / "training.zip"
+            if worker.check_file(result, b"PK\x03\x04") > min(worker.MAX_OUTPUT, 1024**2):
+                raise HTTPException(502, "Unexpected training output size.")
+            job.finalizing = True
+            background_tasks.add_task(shutil.rmtree, root, ignore_errors=True)
+            delivered = True
+            return FileResponse(result, filename="digits-training.zip", media_type="application/zip")
+        finally:
+            gpu_lock.release()
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "Training time limit reached.")
+    except OSError:
+        raise HTTPException(503, "Training worker or storage unavailable.")
+    finally:
+        jobs.pop(client_id, None)
+        if root and not delivered:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 @app.post("/render")
 async def render_blend(
     request: Request,
@@ -326,14 +418,7 @@ async def render_blend(
     job = Job(x_cancel_token or secrets.token_hex(32), artifacts.owner(x_api_key))
     jobs[client_id] = job
 
-    async def report(message):
-        connection = connections.get(client_id)
-        if connection and secrets.compare_digest(connection[0], job.token):
-            try:
-                await asyncio.wait_for(connection[1].send_text(message), 2)
-            except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError, OSError):
-                if connections.get(client_id) is connection:
-                    connections.pop(client_id)
+    report = reporter(client_id, job)
 
     db = SessionLocal()
     record = RenderLog(client_id=client_id, filename=safe_filename, status="Queued")
@@ -444,29 +529,7 @@ async def render_blend(
                 "-s", str(start_frame), "-e", str(end_frame), "-a"
             ]
             monitor = telemetry.RenderMonitor(start_frame, end_frame, report)
-            if telemetry.MAX_TEMP or telemetry.MIN_FREE:
-                await report("Checking GPU safety limits...")
-                monitor.gpus = await asyncio.to_thread(telemetry.gpu_readings)
-                if job.cancelled.is_set():
-                    raise HTTPException(499, "Job cancelled during GPU checks.")
-                issue = telemetry.safety_issue(monitor.gpus, preflight=True)
-                if issue:
-                    raise HTTPException(503, issue)
-            await monitor.update()
-            blender_start = monotonic()
-            polling = asyncio.create_task(monitor.poll(job.cancelled))
-            try:
-                await asyncio.wait_for(worker.run_container(command, job.cancelled, monitor.log), worker.TIMEOUT)
-            except HTTPException as exc:
-                if exc.status_code == 499 and monitor.stopped:
-                    raise HTTPException(503, monitor.stopped) from exc
-                raise
-            finally:
-                polling.cancel()
-                await asyncio.gather(polling, return_exceptions=True)
-            if monitor.stopped:
-                raise HTTPException(503, monitor.stopped)
-            blender_end = monotonic()
+            blender_start, blender_end = await run_gpu(command, job, monitor, report)
             images = [frames / f"frame_{i:04d}.png" for i in range(start_frame, end_frame + 1)]
             size = sum(worker.check_file(image, b"\x89PNG\r\n\x1a\n") for image in images)
             if size > worker.MAX_OUTPUT:

@@ -1,3 +1,4 @@
+import Training from "./Training";
 import Dashboard from "./Dashboard";
 import PerformanceReport from "./PerformanceReport";
 import RenderProgress from "./RenderProgress";
@@ -54,6 +55,7 @@ export default function App() {
 
   // History State
   const [history, setHistory] = useState([]);
+  const [training, setTraining] = useState(false);
   const [activeTab, setActiveTab] = useState('upload');
 
   // Refs for file input and active job cancellation
@@ -463,16 +465,29 @@ export default function App() {
     summary.push(["Playback", videoTiming]);
   }
 
+  const changeKey = e => {
+    setKeyError("");
+    keyVersion.current++;
+    setApiKey(e.target.value.trim());
+    setSaved([]);
+    setHistoryMessage("");
+    history.forEach(item => URL.revokeObjectURL(item.url));
+    setHistory([]);
+    setRenderResult(null);
+  };
+
   return <>
     <header><div className="bar">
       <strong className="brand"><Icon name="cube" />RenderVerse</strong>
       <nav>
-        <button aria-pressed={activeTab === "upload"} onClick={() => setActiveTab("upload")}>New render</button>
-        <button aria-pressed={activeTab === "history"} onClick={() => setActiveTab("history")}>Dashboard ({history.length})</button>
+        <button disabled={training} aria-pressed={activeTab === "upload"} onClick={() => setActiveTab("upload")}>New render</button>
+        <button disabled={training} aria-pressed={activeTab === "history"} onClick={() => setActiveTab("history")}>Dashboard ({history.length})</button>
+        <button disabled={isRendering} aria-pressed={activeTab === "train"} onClick={() => setActiveTab("train")}>Train</button>
       </nav>
     </div></header>
     <main>
-      {activeTab === "upload" ? <>
+      {activeTab === "train" ? <Training apiKey={apiKey} onKey={changeKey} urls={getBackendUrls()}
+        busy={training} setBusy={setTraining} generateId={generateSecureId} /> : activeTab === "upload" ? <>
         <h1>New render</h1>
         <div className="workspace">
           <div className="config">
@@ -563,16 +578,7 @@ export default function App() {
             </section>
             <details><summary>Private worker access</summary>
               <Field label="Worker key" tip="Required whenever the worker has keys configured. Enter your individual key to retrieve saved renders from Dashboard. The browser keeps it in memory and sends it to the worker for access.">
-                <input ref={keyRef} id="key" aria-invalid={!!keyError} aria-describedby={keyError ? "key-error" : undefined} type="password" autoComplete="off" disabled={isRendering} value={apiKey} onChange={e => {
-                  setKeyError("");
-                  keyVersion.current++;
-                  setApiKey(e.target.value.trim());
-                  setSaved([]);
-                  setHistoryMessage("");
-                  history.forEach(item => URL.revokeObjectURL(item.url));
-                  setHistory([]);
-                  setRenderResult(null);
-                }} />
+                <input ref={keyRef} id="key" aria-invalid={!!keyError} aria-describedby={keyError ? "key-error" : undefined} type="password" autoComplete="off" disabled={isRendering} value={apiKey} onChange={changeKey} />
               </Field>
               {keyError && <p className="error" role="alert" id="key-error">{keyError}</p>}
               <small>Leave blank only if the worker has no keys configured. Reloading clears this field. Individual keys enable saved history.</small>

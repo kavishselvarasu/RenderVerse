@@ -92,8 +92,8 @@ async def run_container(command, cancelled, report):
                 scene_error = "No active camera. Choose Auto Camera or 360° Turntable, or upload a corrected scene."
             elif "RV_NO_GEOMETRY" in message:
                 scene_error = "No visible geometry to frame. Set a camera in Blender and re-upload."
-            if message.startswith(("RV_START ", "RV_WRITTEN ")):
-                await report(message[:64])
+            if message.startswith(("RV_START ", "RV_WRITTEN ", "RV_EPOCH ")):
+                await report(message[:512])
             elif not message.startswith("RV_STATUS ") and any(tag in message for tag in ("Rendered", "Fra:", "Saved:", "DEVICE_LOG", "Sample ")):
                 await report(message[:512])
         return await proc.wait()
@@ -107,6 +107,8 @@ async def run_container(command, cancelled, report):
         if logs.result():
             if scene_error:
                 raise HTTPException(422, scene_error)
+            if "renderverse-train:1" in command:
+                raise HTTPException(502, "Training failed. Check Docker, CUDA and the renderverse-train:1 image.")
             raise HTTPException(502, "Worker failed. Check Docker, the image, GPU support and scene compatibility.")
     finally:
         stop.cancel()
