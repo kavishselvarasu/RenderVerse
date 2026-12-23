@@ -18,7 +18,9 @@ Phase 1 starts at `83a284c`. Each phase gets its own branch and review PR from t
 | Cloud frontend | Vite build and ESLint passed. Chromium submitted `test_scene.blend`, displayed progress and History (1), and decoded the PNG download as 288 × 162. |
 | Cloud CPU experiment | Blender Python 5.2.6 rendered at 15% resolution through a temporary local test adapter in place of Docker. The first active request returned 499 after cancellation. The next queued request acquired the lock and returned a PNG. |
 | NVIDIA worker | Windows worker check passed with Blender 5.2.2 LTS. Both jobs reported an NVIDIA GeForce RTX 3050 Laptop GPU via CUDA. The cancellation endpoint returned 200 and the first render returned 499. The queued render finished 8/8 samples and returned HTTP 200 with a 1,595,312-byte PNG. |
-| Remaining worker evidence | Confirm GPU utilization and peak VRAM, container removal, full-resolution image dimensions and cancellation from the browser. |
+| Windows output | The supplied 1920 × 1080 image shows the rendered cube. A separate post-test Docker snapshot showed no running containers. |
+| Windows GPU monitoring | Across 25 device-wide samples at two-second intervals, utilization peaked at 94%, VRAM at 1,656 MiB of 4,096 MiB, temperature at 77.19 °C and power at 31.57 W. Utilization returned to 0% and memory to 904 MiB. These sampled peaks include other applications. |
+| Remaining worker evidence | Verify that clicking Cancel Render during a multi-frame job stops its container and records Cancelled. |
 
 The temporary CPU adapter was limited to the tracked scene. The repository's normal render path requires Docker and NVIDIA. The development check's `--allow-cpu` option only relaxes the device-log check.
 
